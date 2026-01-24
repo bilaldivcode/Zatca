@@ -73,8 +73,11 @@ export class FormulaCalculator {
     // Replace cell references like A1, B2, $A$1, etc. with their values
     const cellRefPattern = /\$?[A-Z]+\$?\d+/gi;
     return expr.replace(cellRefPattern, (match) => {
-      const value = this.cells[match];
-      return typeof value === 'number' ? value.toString() : '0';
+      const key = match.replace(/\$/g, '').toUpperCase();
+      const value = this.cells[key];
+      if (typeof value === 'number') return value.toString();
+      if (typeof value === 'string' && !isNaN(parseFloat(value))) return parseFloat(value).toString();
+      return '0';
     });
   }
 
@@ -135,12 +138,10 @@ export class FormulaCalculator {
     const parts = processedArgs.split(',');
     parts.forEach((part) => {
       part = part.trim();
-      const value = this.cells[part] || parseFloat(part) || 0;
-      if (typeof value === 'number') {
-        values.push(value);
-      } else {
-        values.push(parseFloat(value as string) || 0);
-      }
+      const key = part.replace(/\$/g, '').toUpperCase();
+      const raw = this.cells[key] !== undefined ? this.cells[key] : part;
+      const num = typeof raw === 'number' ? raw : parseFloat(String(raw));
+      values.push(isNaN(num) ? 0 : num);
     });
 
     return values;
@@ -149,11 +150,16 @@ export class FormulaCalculator {
   private getRangeValues(start: string, end: string): number[] {
     // Simplified range handling - in a real implementation, this would expand the range properly
     const values: number[] = [];
-    const startVal = this.cells[start];
-    const endVal = this.cells[end];
+    const startKey = start.replace(/\$/g, '').toUpperCase();
+    const endKey = end.replace(/\$/g, '').toUpperCase();
+    const startVal = this.cells[startKey];
+    const endVal = this.cells[endKey];
 
     if (typeof startVal === 'number') values.push(startVal);
+    else if (typeof startVal === 'string' && !isNaN(parseFloat(startVal))) values.push(parseFloat(startVal));
+
     if (typeof endVal === 'number') values.push(endVal);
+    else if (typeof endVal === 'string' && !isNaN(parseFloat(endVal))) values.push(parseFloat(endVal));
 
     return values;
   }

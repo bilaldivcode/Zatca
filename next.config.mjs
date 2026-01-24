@@ -6,7 +6,10 @@ const nextConfig = {
   images: {
     unoptimized: true,
   },
- 
+  productionBrowserSourceMaps: false,
+  turbopack: {
+    // Turbopack configuration for Next.js 16+
+  },
 }
 
 export default nextConfig

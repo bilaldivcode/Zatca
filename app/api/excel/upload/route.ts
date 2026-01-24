@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+﻿import { NextRequest, NextResponse } from 'next/server';
 import * as XLSX from 'xlsx';
 import { pool } from '@/lib/db';
 
@@ -80,18 +80,8 @@ export async function POST(request: NextRequest) {
     
     const templateId = templateResult.rows[0].id;
 
-    // Store cell labels with metadata
-    for (const cellData of cellsData) {
-      const cellValue = cellData.value?.toString() || '';
-      
-      // Insert cell labels so they can be mapped to fields later
-      await pool.query(
-        `INSERT INTO cell_labels (template_id, cell_reference, field_name, field_type, default_value)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (template_id, cell_reference) DO UPDATE SET default_value = $5`,
-        [templateId, cellData.address, `field_${cellData.address}`, cellData.type || 'text', cellValue]
-      );
-    }
+    // DO NOT auto-label cells. Users will manually label them by clicking on cells.
+    // This allows the Professional Form to show only manually labeled fields.
 
     return NextResponse.json({
       success: true,

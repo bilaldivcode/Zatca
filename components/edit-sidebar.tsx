@@ -22,6 +22,7 @@ interface EditSidebarProps {
   onFieldChange: (fieldName: string, value: any) => void;
   onAddManualField: () => void;
   onEditManualField: (fieldName: string) => void;
+  onSave?: () => Promise<void>;
   isLoading?: boolean;
 }
 
@@ -33,6 +34,7 @@ export function EditSidebar({
   onFieldChange,
   onAddManualField,
   onEditManualField,
+  onSave,
   isLoading = false,
 }: EditSidebarProps) {
   const [autoExpanded, setAutoExpanded] = useState(true);
@@ -219,6 +221,19 @@ export function EditSidebar({
             </div>
           )}
         </div>
+
+        {/* Save Changes Button */}
+        {onSave && (
+          <div className="p-4 border-t border-gray-200">
+            <Button
+              onClick={onSave}
+              disabled={isLoading}
+              className="w-full bg-gray-800 hover:bg-gray-900"
+            >
+              {isLoading ? 'Saving...' : 'Save Changes'}
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
-'use client';
+﻿'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -13,12 +13,24 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
+const DATA_TYPES = [
+  { value: 'text', label: 'Text' },
+  { value: 'number', label: 'Number' },
+  { value: 'decimal', label: 'Decimal' },
+  { value: 'arabic_text', label: 'Arabic Text' },
+  { value: 'date', label: 'Date' },
+  { value: 'formula', label: 'Formula (Auto Calculate)' },
+  { value: 'image', label: 'Image' },
+  { value: 'currency', label: 'Currency' },
+];
+
 interface CellLabelDialogProps {
   open: boolean;
   cellAddress: string;
-  currentLabel?: string;
+  // currentLabel may be a field name string (legacy) or an object from templateData.labels
+  currentLabel?: any;
   onOpenChange: (open: boolean) => void;
-  onSave: (labelName: string) => Promise<void>;
+  onSave: (labelName: string, displayLabel: string, dataType: string) => Promise<void>;
   onDelete?: () => Promise<void>;
 }
 
@@ -30,8 +42,35 @@ export function CellLabelDialog({
   onSave,
   onDelete,
 }: CellLabelDialogProps) {
-  const [labelName, setLabelName] = useState(currentLabel || '');
+  const [labelName, setLabelName] = useState('');
+  const [displayLabel, setDisplayLabel] = useState('');
+  const [dataType, setDataType] = useState('text');
   const [isLoading, setIsLoading] = useState(false);
+
+  // Generate field name from cell address (e.g., A1 -> field_a1)
+  const generateFieldNameFromCell = (address: string): string => {
+    return `field_${address.toLowerCase()}`;
+  };
+
+  useEffect(() => {
+    if (open) {
+      const isString = typeof currentLabel === 'string';
+
+      // If we received a full label object, prefer its fields. Otherwise fall back to legacy string behavior.
+      if (isString) {
+        setLabelName(currentLabel && currentLabel.length > 0 ? currentLabel : generateFieldNameFromCell(cellAddress));
+        setDisplayLabel(currentLabel ? currentLabel.split('_').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') : '');
+      } else if (currentLabel && typeof currentLabel === 'object') {
+        setLabelName(currentLabel.field_name || generateFieldNameFromCell(cellAddress));
+        setDisplayLabel(currentLabel.display_label || '');
+      } else {
+        setLabelName(generateFieldNameFromCell(cellAddress));
+        setDisplayLabel('');
+      }
+
+      setDataType('text');
+    }
+  }, [open, cellAddress, currentLabel]);
 
   const handleSave = async () => {
     if (!labelName.trim()) {
@@ -45,9 +84,14 @@ export function CellLabelDialog({
       return;
     }
 
+    if (!displayLabel.trim()) {
+      alert('Please enter a display label');
+      return;
+    }
+
     setIsLoading(true);
     try {
-      await onSave(labelName);
+      await onSave(labelName, displayLabel, dataType);
       onOpenChange(false);
     } finally {
       setIsLoading(false);
@@ -80,16 +124,55 @@ export function CellLabelDialog({
 
         <div className="grid gap-4 py-4">
           <div className="grid gap-2">
-            <Label htmlFor="label">Label Name</Label>
+            <Label htmlFor="label">Field Name (Internal)</Label>
             <Input
               id="label"
               placeholder="e.g., invoice_number"
               value={labelName}
-              onChange={(e) => setLabelName(e.target.value)}
+              readOnly={true}
+              disabled={isLoading}
+              className="bg-gray-100 cursor-not-allowed"
+            />
+            <p className="text-xs text-gray-500">
+              Auto-generated from cell address. Cannot be changed.
+            </p>
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="displayLabel">Display Label</Label>
+            <Input
+              id="displayLabel"
+              placeholder="e.g., Invoice Number"
+              value={displayLabel}
+              onChange={(e) => setDisplayLabel(e.target.value)}
               disabled={isLoading}
             />
             <p className="text-xs text-gray-500">
-              Use snake_case or camelCase, starting with a letter
+              This is how the field will appear in the form
+            </p>
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="dataType">Data Type</Label>
+            <select
+              id="dataType"
+              value={dataType}
+              onChange={(e) => setDataType(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              disabled={isLoading}
+            >
+              {DATA_TYPES.map((type) => (
+                <option key={type.value} value={type.value}>
+                  {type.label}
+                </option>
+              ))}
+            </select>
+            <p className="text-xs text-gray-500">
+              {dataType === 'formula'
+                ? 'This field will auto-calculate based on Excel formulas'
+                : dataType === 'arabic_text'
+                  ? 'Right-to-left text input'
+                  : 'Choose the type of data this field will contain'}
             </p>
           </div>
         </div>
@@ -116,3 +199,4 @@ export function CellLabelDialog({
     </Dialog>
   );
 }
+

@@ -11,12 +11,15 @@ import { FormulaCalculator } from '@/lib/formula-calculator';
 interface CellLabel {
   cell_reference: string;
   field_name: string;
+  display_label?: string;
 }
 
 interface InvoiceEditFormProps {
   labels: CellLabel[];
   cellsData?: any[];
   onSave: (data: Record<string, any>) => Promise<void>;
+  onEditField?: (fieldName: string) => void;
+  onRemoveField?: (fieldName: string) => void;
   initialValues?: Record<string, any>;
   isLoading?: boolean;
 }
@@ -25,6 +28,8 @@ export function InvoiceEditForm({
   labels,
   cellsData = [],
   onSave,
+  onEditField,
+  onRemoveField,
   initialValues = {},
   isLoading = false,
 }: InvoiceEditFormProps) {
@@ -76,10 +81,12 @@ export function InvoiceEditForm({
     return labels.map((label) => ({
       name: label.field_name,
       cellAddress: label.cell_reference,
-      label: label.field_name
-        .split('_')
-        .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-        .join(' '),
+      label: (label as any).display_label
+        ? (label as any).display_label
+        : label.field_name
+            .split('_')
+            .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+            .join(' '),
       // Check if this cell has a formula
       hasFormula: cellsData.some((cell) => cell.address === label.cell_reference && cell.formula),
     }));
@@ -127,14 +134,28 @@ export function InvoiceEditForm({
           {formFields.map((field) => (
             <div key={field.name} className="grid gap-2">
               <div className="flex items-center justify-between">
-                <Label htmlFor={field.name} className="font-medium">
-                  {field.label}
-                </Label>
-                {field.hasFormula && (
-                  <span className="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded">
-                    Formula
-                  </span>
-                )}
+                <div className="flex items-center gap-3">
+                  <Label htmlFor={field.name} className="font-medium">
+                    {field.label}
+                  </Label>
+                  {field.hasFormula && (
+                    <span className="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded">
+                      Formula
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {!field.hasFormula && onEditField && (
+                    <Button size="sm" variant="outline" onClick={() => onEditField(field.name)}>
+                      Edit
+                    </Button>
+                  )}
+                  {!field.hasFormula && onRemoveField && (
+                    <Button size="sm" variant="destructive" onClick={() => onRemoveField(field.name)}>
+                      Remove
+                    </Button>
+                  )}
+                </div>
               </div>
               {field.hasFormula ? (
                 // Read-only field for calculated values

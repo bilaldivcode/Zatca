@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import * as XLSX from 'xlsx';
 import { pool } from '@/lib/db';
+import { FormulaCalculator } from '@/lib/formula-calculator';
 
 export async function POST(request: NextRequest) {
   try {
@@ -31,37 +32,124 @@ export async function POST(request: NextRequest) {
     // Create reverse mapping from field_name to cell_reference
     const fieldToCellMap = new Map<string, string>();
     labelsResult.rows.forEach((row: any) => {
-      fieldToCellMap.set(row.field_name, row.cell_reference);
+      if (row.field_name && row.cell_reference) {
+        fieldToCellMap.set(String(row.field_name), String(row.cell_reference));
+      }
     });
 
-    // Convert field names to cell references
+    // Convert incoming keys to cell references. Support field names, raw cell addresses (A1),
+    // and legacy keys like `cell_A1`.
     const cellValueMap = new Map<string, any>();
     if (cellValues) {
-      for (const [fieldName, value] of Object.entries(cellValues)) {
-        const cellRef = fieldToCellMap.get(fieldName as string);
+      for (const [key, value] of Object.entries(cellValues)) {
+        let cellRef = fieldToCellMap.get(key as string);
+
+        if (!cellRef) {
+          // key may be 'cell_A1' or 'A1' (case-insensitive)
+          if (/^cell_[A-Z]+\d+$/i.test(key)) {
+            cellRef = (key as string).split('_')[1].toUpperCase();
+          } else if (/^[A-Z]+\d+$/i.test(key)) {
+            cellRef = (key as string).toUpperCase();
+          }
+        }
+
         if (cellRef) {
-          cellValueMap.set(cellRef, value);
+          // normalize address (strip $ and uppercase)
+          const normalized = cellRef.replace(/\$/g, '').toUpperCase();
+          cellValueMap.set(normalized, value);
         }
       }
     }
 
-    // Read file data directly (it's stored as BYTEA)
-    const fileBuffer = template.file_data;
+    console.log('[export] incoming cellValues keys:', Object.keys(cellValues || {}));
+    console.log('[export] fieldToCellMap entries:', Array.from(fieldToCellMap.entries()).slice(0,50));
+    console.log('[export] cellValueMap entries:', Array.from(cellValueMap.entries()).slice(0,50));
+
+    // Read file data (stored as BYTEA or base64); ensure a Buffer is provided
+    const fileBuffer = Buffer.isBuffer(template.file_data)
+      ? template.file_data
+      : Buffer.from(template.file_data);
 
     // Create new workbook from template
     const workbook = XLSX.read(fileBuffer, { cellFormula: true });
     const worksheet = workbook.Sheets[workbook.SheetNames[0]];
 
-    // Update cell values in worksheet with new data
-    for (const [cellReference, value] of cellValueMap.entries()) {
-      if (worksheet[cellReference]) {
-        worksheet[cellReference].v = value;
-        // Remove formula if it was just a value update
-        if (worksheet[cellReference].f && typeof value === 'number') {
-          // Keep formulas, XLSX will recalculate them
-        }
+    if (!worksheet['!ref']) {
+      return NextResponse.json({ error: 'Invalid worksheet' }, { status: 400 });
+    }
+
+    // Extract cell data with formulas
+    const range = XLSX.utils.decode_range(worksheet['!ref']);
+    const cellsData: any[] = [];
+    
+    for (let row = range.s.r; row <= range.e.r; row++) {
+      for (let col = range.s.c; col <= range.e.c; col++) {
+        const cellAddress = XLSX.utils.encode_cell({ r: row, c: col });
+        const cell = worksheet[cellAddress];
+        cellsData.push({
+          address: cellAddress,
+          row,
+          col,
+          value: cell?.v || '',
+          formula: cell?.f || null,
+          type: cell?.t || 'z',
+          format: cell?.z || null,
+          style: cell?.s ? JSON.stringify(cell.s) : '{}',
+        });
       }
     }
+
+
+    // Initialize cell values with template data (normalize addresses to uppercase)
+    const initialCellValues: Record<string, any> = {};
+    cellsData.forEach((cell) => {
+      const addr = String(cell.address).replace(/\$/g, '').toUpperCase();
+      initialCellValues[addr] = cell.value;
+    });
+
+    // Apply incoming field values to their cell references
+    if (cellValueMap.size > 0) {
+      for (const [cellRef, value] of cellValueMap.entries()) {
+        const normalized = String(cellRef).replace(/\$/g, '').toUpperCase();
+        initialCellValues[normalized] = value;
+        cellValueMap.set(normalized, value);
+      }
+    }
+
+    console.log('[export] initialCellValues sample:', Object.keys(initialCellValues).slice(0,20).map(k=>[k, initialCellValues[k]]));
+
+    // Use FormulaCalculator to recalculate all formula cells
+    const calculator = new FormulaCalculator(cellsData, initialCellValues);
+
+    // Update cell values in worksheet with new data and recalculated formulas
+    for (const [cellAddress, newValue] of cellValueMap.entries()) {
+      const addr = String(cellAddress).replace(/\$/g, '').toUpperCase();
+      // Ensure cell exists
+      console.log('[export] writing cell', addr, 'value:', newValue, 'exists:', !!worksheet[addr]);
+      if (!worksheet[addr]) {
+        worksheet[addr] = { t: typeof newValue === 'number' ? 'n' : 's', v: newValue };
+      } else {
+        worksheet[addr].v = newValue;
+        // set type if obvious
+        if (typeof newValue === 'number') worksheet[addr].t = 'n';
+        else if (typeof newValue === 'string') worksheet[addr].t = 's';
+      }
+    }
+
+    // Update formula cells with calculated values
+    cellsData.forEach((cell) => {
+      if (cell.formula) {
+        const addr = String(cell.address).replace(/\$/g, '').toUpperCase();
+        const calculatedValue = calculator.getCellValue(addr);
+        if (!worksheet[addr]) {
+          worksheet[addr] = { t: typeof calculatedValue === 'number' ? 'n' : 's', v: calculatedValue };
+        } else {
+          worksheet[addr].v = calculatedValue;
+          if (typeof calculatedValue === 'number') worksheet[addr].t = 'n';
+          else if (typeof calculatedValue === 'string') worksheet[addr].t = 's';
+        }
+      }
+    });
 
     // Create response with Excel file
     const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });

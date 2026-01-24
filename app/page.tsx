@@ -7,8 +7,9 @@ import { CellLabelDialog } from '@/components/cell-label-dialog';
 import { InvoiceEditForm } from '@/components/invoice-edit-form';
 import { EditSidebar } from '@/components/edit-sidebar';
 import { CustomFieldModal } from '@/components/custom-field-modal';
+import { ProfessionalFormEditor } from '@/components/professional-form-editor';
 import { Button } from '@/components/ui/button';
-import { Menu } from 'lucide-react';
+import { Menu, Save, Folder } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -26,6 +27,12 @@ interface TemplateData {
   labels: any[];
 }
 
+interface SavedTemplate {
+  id: number;
+  config_name: string;
+  config_description: string;
+}
+
 export default function Page() {
   const [templateData, setTemplateData] = useState<TemplateData | null>(null);
   const [selectedCell, setSelectedCell] = useState<string | null>(null);
@@ -36,12 +43,40 @@ export default function Page() {
   const [invoiceDialogOpen, setInvoiceDialogOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [invoiceData, setInvoiceData] = useState<Record<string, any>>({});
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [customFieldModalOpen, setCustomFieldModalOpen] = useState(false);
   const [manualFields, setManualFields] = useState<any[]>([]);
+  const [showProfessionalForm, setShowProfessionalForm] = useState(true);
+  const [savedTemplates, setSavedTemplates] = useState<SavedTemplate[]>([]);
+  const [saveTemplateDialogOpen, setSaveTemplateDialogOpen] = useState(false);
+  const [templateConfigName, setTemplateConfigName] = useState('');
+  const [templateConfigDescription, setTemplateConfigDescription] = useState('');
+  const [saveFormDialogOpen, setSaveFormDialogOpen] = useState(false);
+  const [formName, setFormName] = useState('');
+  const [formDescription, setFormDescription] = useState('');
 
   // Fetch template data when templateId changes
   const currentTemplateId = templateData?.template?.id;
+
+  // Load saved templates when template is loaded
+  useEffect(() => {
+    if (currentTemplateId) {
+      loadSavedTemplates();
+    }
+  }, [currentTemplateId]);
+
+  const loadSavedTemplates = async () => {
+    if (!currentTemplateId) return;
+    try {
+      const response = await fetch(`/api/excel/template-config?templateId=${currentTemplateId}`);
+      if (response.ok) {
+        const data = await response.json();
+        setSavedTemplates(data.configs);
+      }
+    } catch (error) {
+      console.error('Error loading saved templates:', error);
+    }
+  };
 
   const handleUploadSuccess = async (data: any) => {
     // Validate and set default values for required fields
@@ -61,36 +96,32 @@ export default function Page() {
       rowHeights: Array.isArray(data.rowHeights) ? data.rowHeights : [],
     };
 
+    // Initially set with upload response data
     setTemplateData({
       template: templateObj,
       cells: Array.isArray(data.cellsData) ? data.cellsData : [],
       labels: [],
     });
 
-    // Fetch the complete template data from server
-    const response = await fetch(`/api/excel/template?id=${data.templateId}`);
-    if (response.ok) {
-      const fullData = await response.json();
-      setTemplateData({
-        template: {
-          ...templateObj,
-          // Merge with server data if needed
-          ...fullData.template,
-        },
-        cells: Array.isArray(data.cellsData) ? data.cellsData : [],
-        labels: Array.isArray(fullData.labels) ? fullData.labels : [],
-      });
-    }
+    setCurrentTemplateId(data.templateId);
   };
 
   const handleCellSelect = (address: string, row: number, col: number) => {
+    // Prevent labeling cells that contain formulas
+
+    const cellObj = templateData?.cells?.find((c: any) => c.address === address);
+    if (cellObj && cellObj.formula) {
+      alert('This cell contains a formula and cannot be labeled.');
+      return;
+    }
+
     setSelectedCell(address);
     setSelectedCellRow(row);
     setSelectedCellCol(col);
     setLabelDialogOpen(true);
   };
 
-  const handleLabelSave = async (labelName: string) => {
+  const handleLabelSave = async (labelName: string, displayLabel: string, dataType: string) => {
     if (!selectedCell || !currentTemplateId) return;
 
     try {
@@ -101,6 +132,8 @@ export default function Page() {
           templateId: currentTemplateId,
           cellReference: selectedCell,
           fieldName: labelName,
+          displayLabel: displayLabel,
+          dataType: dataType,
           action: 'add',
         }),
       });
@@ -185,9 +218,133 @@ export default function Page() {
     }
   };
 
+  // Apply form values to the template and recalculate formula cells
+  const handleApplyValues = async (cellValues: Record<string, any>) => {
+    if (!currentTemplateId) {
+      alert('No template selected');
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const res = await fetch('/api/excel/apply-values', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ templateId: currentTemplateId, cellValues }),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        // update templateData cells and template metadata
+        setTemplateData((prev) => ({
+          template: {
+            ...(prev?.template || {}),
+            range: data.range || prev?.template?.range,
+            mergedCells: data.mergedCells || prev?.template?.mergedCells,
+            colWidths: data.colWidths || prev?.template?.colWidths,
+            rowHeights: data.rowHeights || prev?.template?.rowHeights,
+          },
+          cells: data.cells || prev?.cells || [],
+          labels: prev?.labels || [],
+        }));
+        // Update local invoiceData so downloads include the applied values
+        try {
+          const newInvoiceData = { ...invoiceData };
+          const updatedCells = Array.isArray(data.cells) ? data.cells : [];
+          (templateData?.labels || []).forEach((label: any) => {
+            const match = updatedCells.find((c: any) => String(c.address).replace(/\$/g, '').toUpperCase() === String(label.cell_reference).replace(/\$/g, '').toUpperCase());
+            if (match) {
+              newInvoiceData[label.field_name] = match.value;
+            }
+          });
+          setInvoiceData(newInvoiceData);
+        } catch (err) {
+          console.error('Error syncing invoiceData after apply-values:', err);
+        }
+
+        alert('Values applied and formulas recalculated');
+      } else {
+        const err = await res.json();
+        console.error('Apply values error', err);
+        alert('Failed to apply values');
+      }
+    } catch (error) {
+      console.error('Error applying values:', error);
+      alert('Error applying values');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleEditField = (fieldName: string) => {
+    // Open label dialog for the cell corresponding to this field
+    const label = templateData?.labels?.find((l: any) => l.field_name === fieldName);
+    if (!label) return;
+    setSelectedCell(label.cell_reference);
+    setLabelDialogOpen(true);
+  };
+
+  const handleRemoveField = async (fieldName: string) => {
+    if (!currentTemplateId) return;
+    const label = templateData?.labels?.find((l: any) => l.field_name === fieldName);
+    if (!label) return;
+    try {
+      const response = await fetch('/api/excel/label', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          templateId: currentTemplateId,
+          cellReference: label.cell_reference,
+          action: 'delete',
+        }),
+      });
+      if (response.ok) {
+        const refreshResponse = await fetch(`/api/excel/template?id=${currentTemplateId}`);
+        if (refreshResponse.ok) {
+          const fullData = await refreshResponse.json();
+          setTemplateData((prev) => ({ template: fullData.template, cells: prev?.cells || [], labels: fullData.labels }));
+        }
+      }
+    } catch (error) {
+      console.error('Error removing field:', error);
+    }
+  };
+
+  const handleSaveTemplateConfig = async () => {
+    if (!templateConfigName.trim() || !currentTemplateId) {
+      alert('Please enter a template configuration name');
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const response = await fetch('/api/excel/template-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          templateId: currentTemplateId,
+          configName: templateConfigName,
+          configDescription: templateConfigDescription,
+        }),
+      });
+
+      if (response.ok) {
+        alert('Template configuration saved successfully!');
+        setTemplateConfigName('');
+        setTemplateConfigDescription('');
+        setSaveTemplateDialogOpen(false);
+        await loadSavedTemplates();
+      }
+    } catch (error) {
+      console.error('Error saving template config:', error);
+      alert('Failed to save template configuration');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const handleExportInvoice = async () => {
-    if (!currentTemplateId || (Object.keys(invoiceData).length === 0 && manualFields.length === 0)) {
-      alert('Please fill in at least one field before exporting');
+    if (!currentTemplateId) {
+      alert('No template loaded. Please upload a template first.');
       return;
     }
 
@@ -231,7 +388,8 @@ export default function Page() {
 
   const getCurrentLabel = () => {
     if (!selectedCell || !templateData) return undefined;
-    return templateData.labels.find((l: any) => l.cell_reference === selectedCell)?.field_name;
+    // Return the full label object so callers can access display_label and field_name
+    return templateData.labels.find((l: any) => l.cell_reference === selectedCell);
   };
 
   const handleAddManualField = async (fieldName: string, displayLabel: string, dataType: string, cellReference: string) => {
@@ -240,26 +398,143 @@ export default function Page() {
       label: displayLabel,
       dataType,
       cellReference,
-      value: '',
+      value: invoiceData[fieldName] || '',
       isManual: true,
     };
     setManualFields([...manualFields, newField]);
   };
 
-  const autoFields = templateData?.labels?.map((label: any) => {
+  // ALL fields from labeled cells (for sidebar and data management)
+  const allLabeledFields = templateData?.labels?.map((label: any) => {
     const cellData = templateData.cells?.find((c: any) => c.address === label.cell_reference);
     return {
       name: label.field_name,
-      label: label.field_name.split('_').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' '),
+      label: label.display_label || label.field_name.split('_').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' '),
       value: invoiceData[label.field_name] || '',
-      dataType: cellData?.type || 'text',
+      dataType: label.data_type_override || cellData?.type || 'text',
       cellReference: label.cell_reference,
       isManual: false,
     };
   }) || [];
 
+  // ONLY labeled fields for professional form (not all Excel cells)
+  const professionalFormFields = allLabeledFields;
+
+  // ALL Excel cells for quick edit sidebar (standard fields view)
+  const autoFields = templateData?.cells?.map((cell: any) => {
+    const label = templateData.labels?.find((l: any) => l.cell_reference === cell.address);
+    return {
+      name: label?.field_name || `cell_${cell.address}`,
+      label: label?.display_label || cell.address,
+      value: invoiceData[label?.field_name || `cell_${cell.address}`] || cell.value || '',
+      dataType: label?.data_type_override || cell.type || 'text',
+      cellReference: cell.address,
+      isManual: false,
+    };
+  }) || [];
+
+  const handleSaveForm = async () => {
+    if (!formName.trim() || !currentTemplateId) {
+      alert('Please enter a form name');
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const response = await fetch('/api/excel/form-template', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          templateId: currentTemplateId,
+          formName: formName,
+          formDescription: formDescription,
+          labeledFieldsConfig: allLabeledFields,
+        }),
+      });
+
+      if (response.ok) {
+        alert('Form configuration saved successfully!');
+        setFormName('');
+        setFormDescription('');
+        setSaveFormDialogOpen(false);
+      }
+    } catch (error) {
+      console.error('Error saving form:', error);
+      alert('Failed to save form');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const handleFieldChange = (fieldName: string, value: any) => {
     setInvoiceData((prev) => ({ ...prev, [fieldName]: value }));
+  };
+
+  const handleSaveInvoiceData = async () => {
+    if (!currentTemplateId) {
+      alert('No template selected');
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      // Optionally save an invoice record if invoiceName provided
+      if (invoiceName && invoiceName.trim()) {
+        await fetch('/api/excel/invoice', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            templateId: currentTemplateId,
+            invoiceName,
+            cellValues: invoiceData,
+          }),
+        });
+        setInvoiceName('');
+      }
+
+      // Apply values and recalculate formulas, then update rendered template
+      const applyRes = await fetch('/api/excel/apply-values', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ templateId: currentTemplateId, cellValues: invoiceData }),
+      });
+
+      if (applyRes.ok) {
+        const updated = await applyRes.json();
+        setTemplateData((prev) => ({
+          template: {
+            ...(prev?.template || {}),
+            mergedCells: updated.mergedCells || prev?.template?.mergedCells || [],
+            colWidths: updated.colWidths || prev?.template?.colWidths || [],
+            rowHeights: updated.rowHeights || prev?.template?.rowHeights || [],
+            range: updated.range || prev?.template?.range,
+          },
+          cells: Array.isArray(updated.cells) ? updated.cells : prev?.cells || [],
+          labels: prev?.labels || [],
+        }));
+
+        // update invoiceData with recalculated values for formula fields
+        const newInvoiceData = { ...invoiceData };
+        if (Array.isArray(updated.cells)) {
+          updated.cells.forEach((c: any) => {
+            if (c.formula) {
+              const label = templateData?.labels?.find((l: any) => l.cell_reference === c.address);
+              if (label) {
+                newInvoiceData[label.field_name] = c.value;
+              }
+            }
+          });
+        }
+        setInvoiceData(newInvoiceData);
+      } else {
+        alert('Failed to apply values');
+      }
+    } catch (error) {
+      console.error('Error saving invoice:', error);
+      alert('Error saving invoice data');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -277,61 +552,137 @@ export default function Page() {
             <ExcelUpload onUploadSuccess={handleUploadSuccess} />
           </div>
         ) : (
-          <div className="grid gap-8">
-            <div className="flex items-center justify-between">
-              <Button
-                onClick={() => setSidebarOpen(!sidebarOpen)}
-                variant="outline"
-                size="sm"
-                className="gap-2"
-              >
-                <Menu className="h-4 w-4" />
-                {sidebarOpen ? 'Hide' : 'Show'} Edit Panel
-              </Button>
-              <Button
-                onClick={handleExportInvoice}
-                className="gap-2"
-              >
-                Download Invoice
-              </Button>
+          <div className="grid gap-6">
+            {/* Top Action Bar */}
+            <div className="bg-white rounded-lg shadow-sm p-4 flex items-center justify-between gap-4 flex-wrap">
+              <div className="flex gap-2">
+                <Button
+                  onClick={() => setShowProfessionalForm(!showProfessionalForm)}
+                  variant={showProfessionalForm ? 'default' : 'outline'}
+                  size="sm"
+                  className="gap-2"
+                >
+                  📋 Professional Form
+                </Button>
+                <Button
+                  onClick={() => setSidebarOpen(!sidebarOpen)}
+                  variant={sidebarOpen ? 'default' : 'outline'}
+                  size="sm"
+                  className="gap-2"
+                >
+                  <Menu className="h-4 w-4" />
+                  Quick Edit
+                </Button>
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  onClick={() => setSaveTemplateDialogOpen(true)}
+                  variant="outline"
+                  size="sm"
+                  className="gap-2"
+                >
+                  <Save className="h-4 w-4" />
+                  Save Template
+                </Button>
+                <Button
+                  onClick={handleExportInvoice}
+                  size="sm"
+                  className="gap-2"
+                >
+                  Download Invoice
+                </Button>
+              </div>
             </div>
 
-            <div className="grid gap-8">
-              {/* Template Preview - Full Width */}
+            {/* Professional Form View */}
+            {showProfessionalForm && (
               <div className="bg-white rounded-lg shadow-sm p-6">
                 <div className="mb-4 flex items-center justify-between">
-                  <h2 className="text-xl font-semibold">Invoice Template</h2>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setTemplateData(null);
-                      setSelectedCell(null);
-                      setInvoiceData({});
-                    }}
-                  >
-                    Upload New
-                  </Button>
+                  <div>
+                    <h2 className="text-xl font-semibold mb-2">Invoice Data Form</h2>
+                    <p className="text-sm text-gray-600">
+                      {professionalFormFields.length === 0
+                        ? 'Create the invoice template form to edit the invoice template data. When you create the form by clicking on the Excel sheet cell and add label for the fields, those fields will make the professional form based on the data type dynamically.'
+                        : 'Update invoice information using the fields below'}
+                    </p>
+                  </div>
+                  {professionalFormFields.length > 0 && (
+                    <Button
+                      onClick={() => setSaveFormDialogOpen(true)}
+                      variant="outline"
+                      size="sm"
+                      className="gap-2"
+                    >
+                      <Save className="h-4 w-4" />
+                      Save Form
+                    </Button>
+                  )}
                 </div>
-                <p className="text-sm text-gray-600 mb-4">
-                  Click on cells to label them for editing
-                </p>
-                {templateData && (
-                  <ExcelRenderer
-                    cells={templateData.cells}
-                    labels={templateData.labels}
-                    mergedCells={templateData.template.mergedCells || []}
-                    colWidths={templateData.template.colWidths || []}
-                    rowHeights={templateData.template.rowHeights || []}
-                    range={templateData.template.range}
-                    onCellSelect={handleCellSelect}
-                    selectedCell={selectedCell || undefined}
-                    invoiceData={invoiceData}
+
+                {professionalFormFields.length > 0 ? (
+                  <InvoiceEditForm
+                      labels={professionalFormFields.map((f) => ({
+                        field_name: f.name,
+                        cell_reference: f.cellReference,
+                        display_label: f.label,
+                      }))}
+                    cellsData={templateData?.cells || []}
+                    onSave={async (data) => {
+                      // data keys are field names -> values
+                      await handleApplyValues(data);
+                    }}
+                    onEditField={handleEditField}
+                    onRemoveField={handleRemoveField}
+                    initialValues={invoiceData}
+                    isLoading={isSaving}
                   />
+                ) : (
+                  <div className="py-12 text-center">
+                    <p className="text-gray-500 mb-4">
+                      No labeled fields created yet.
+                    </p>
+                    <p className="text-sm text-gray-400">
+                      Click on cells in the template below to add field labels and they will appear here.
+                    </p>
+                  </div>
                 )}
               </div>
+            )}
 
-
+            {/* Template Preview */}
+            <div className="bg-white rounded-lg shadow-sm p-6">
+              <div className="mb-4 flex items-center justify-between">
+                <div>
+                  <h2 className="text-xl font-semibold">Invoice Template</h2>
+                  <p className="text-sm text-gray-600 mt-1">
+                    Click on cells to add or edit field labels
+                  </p>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setTemplateData(null);
+                    setSelectedCell(null);
+                    setInvoiceData({});
+                  }}
+                >
+                  Upload New Template
+                </Button>
+              </div>
+              {templateData && (
+                <ExcelRenderer
+                  cells={templateData.cells}
+                  labels={templateData.labels}
+                  mergedCells={templateData.template.mergedCells || []}
+                  colWidths={templateData.template.colWidths || []}
+                  rowHeights={templateData.template.rowHeights || []}
+                  range={templateData.template.range}
+                  onCellSelect={handleCellSelect}
+                  selectedCell={selectedCell || undefined}
+                  invoiceData={invoiceData}
+                />
+              )}
             </div>
           </div>
         )}
@@ -349,6 +700,8 @@ export default function Page() {
               onEditManualField={(fieldName) => {
                 setCustomFieldModalOpen(true);
               }}
+              onSave={handleSaveInvoiceData}
+              isLoading={isSaving}
             />
 
             <CustomFieldModal
@@ -372,6 +725,102 @@ export default function Page() {
           onSave={handleLabelSave}
           onDelete={getCurrentLabel() ? handleLabelDelete : undefined}
         />
+
+        {/* Save Template Configuration Dialog */}
+        <Dialog open={saveTemplateDialogOpen} onOpenChange={setSaveTemplateDialogOpen}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Save Template Configuration</DialogTitle>
+              <DialogDescription>
+                Save this invoice template with its current field configuration for future use
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="grid gap-4 py-4">
+              <div className="grid gap-2">
+                <Label htmlFor="config-name">Configuration Name</Label>
+                <Input
+                  id="config-name"
+                  placeholder="e.g., Standard Invoice 2024"
+                  value={templateConfigName}
+                  onChange={(e) => setTemplateConfigName(e.target.value)}
+                  disabled={isSaving}
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="config-description">Description (Optional)</Label>
+                <Input
+                  id="config-description"
+                  placeholder="Add a brief description of this template"
+                  value={templateConfigDescription}
+                  onChange={(e) => setTemplateConfigDescription(e.target.value)}
+                  disabled={isSaving}
+                />
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button
+                variant="outline"
+                onClick={() => setSaveTemplateDialogOpen(false)}
+                disabled={isSaving}
+              >
+                Cancel
+              </Button>
+              <Button onClick={handleSaveTemplateConfig} disabled={isSaving}>
+                {isSaving ? 'Saving...' : 'Save Template'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Save Form Configuration Dialog */}
+        <Dialog open={saveFormDialogOpen} onOpenChange={setSaveFormDialogOpen}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Save Form Configuration</DialogTitle>
+              <DialogDescription>
+                Save the form configuration you created for this template
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="grid gap-4 py-4">
+              <div className="grid gap-2">
+                <Label htmlFor="form-name">Form Name</Label>
+                <Input
+                  id="form-name"
+                  placeholder="e.g., Standard Invoice Form"
+                  value={formName}
+                  onChange={(e) => setFormName(e.target.value)}
+                  disabled={isSaving}
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="form-description">Description (Optional)</Label>
+                <Input
+                  id="form-description"
+                  placeholder="Add a brief description of this form"
+                  value={formDescription}
+                  onChange={(e) => setFormDescription(e.target.value)}
+                  disabled={isSaving}
+                />
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button
+                variant="outline"
+                onClick={() => setSaveFormDialogOpen(false)}
+                disabled={isSaving}
+              >
+                Cancel
+              </Button>
+              <Button onClick={handleSaveForm} disabled={isSaving}>
+                {isSaving ? 'Saving...' : 'Save Form'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         {/* Create Invoice Dialog */}
         <Dialog open={invoiceDialogOpen} onOpenChange={setInvoiceDialogOpen}>

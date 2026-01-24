@@ -38,7 +38,7 @@ interface ExcelRendererProps {
   invoiceData?: Record<string, any>;
 }
 
-const CELL_WIDTH_UNIT = 64; // pixels per Excel column unit
+const CELL_WIDTH_UNIT = 8; // pixels per Excel column unit (reduced to match original scale)
 const CELL_HEIGHT = 20; // pixels per row
 
 export function ExcelRenderer({
@@ -196,7 +196,8 @@ export function ExcelRenderer({
   const safeRange = range || { s: { r: 0, c: 0 }, e: { r: 20, c: 10 } };
 
   return (
-    <div className="overflow-x-auto bg-white border border-gray-300 rounded">
+    <div className="w-full overflow-auto bg-white border border-gray-300 rounded-lg shadow-sm max-h-[600px]">
+      <div style={{ overflow: 'auto' }}>
       <table
         cellPadding={0}
         cellSpacing={0}
@@ -265,6 +266,7 @@ export function ExcelRenderer({
           })}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }
