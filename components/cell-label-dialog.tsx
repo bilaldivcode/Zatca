@@ -129,12 +129,12 @@ export function CellLabelDialog({
               id="label"
               placeholder="e.g., invoice_number"
               value={labelName}
-              readOnly={true}
+              onChange={(e) => setLabelName(e.target.value)}
               disabled={isLoading}
-              className="bg-gray-100 cursor-not-allowed"
             />
             <p className="text-xs text-gray-500">
-              Auto-generated from cell address. Cannot be changed.
+              Auto-generated from cell address by default. You may edit this value to a custom
+              identifier (letters, numbers, and underscores). It will be saved and used across the system.
             </p>
           </div>
 

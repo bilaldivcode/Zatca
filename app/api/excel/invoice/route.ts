@@ -38,6 +38,22 @@ export async function POST(request: NextRequest) {
 export async function GET(request: NextRequest) {
   try {
     const templateId = request.nextUrl.searchParams.get('templateId');
+    const invoiceId = request.nextUrl.searchParams.get('invoiceId');
+
+    if (invoiceId) {
+      // return single invoice with its JSON data and cell values
+      const invRes = await pool.query('SELECT * FROM invoice_instances WHERE id = $1', [invoiceId]);
+      if (invRes.rows.length === 0) return NextResponse.json({ error: 'Invoice not found' }, { status: 404 });
+      const invoice = invRes.rows[0];
+      // get cell values
+      const vals = await pool.query('SELECT cell_reference, cell_value FROM invoice_cell_values WHERE invoice_id = $1', [invoiceId]);
+      const invoiceData: Record<string, any> = {};
+      vals.rows.forEach((r: any) => {
+        invoiceData[r.cell_reference] = r.cell_value;
+      });
+
+      return NextResponse.json({ invoice: { ...invoice, invoice_data: invoiceData } });
+    }
 
     if (!templateId) {
       return NextResponse.json({ error: 'Template ID required' }, { status: 400 });
@@ -83,5 +99,24 @@ export async function PUT(request: NextRequest) {
   } catch (error) {
     console.error('Error updating invoice:', error);
     return NextResponse.json({ error: 'Failed to update invoice' }, { status: 500 });
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  try {
+    const { invoiceId } = await request.json();
+    if (!invoiceId) {
+      return NextResponse.json({ error: 'Missing invoiceId' }, { status: 400 });
+    }
+
+    // delete cell values first
+    await pool.query('DELETE FROM invoice_cell_values WHERE invoice_id = $1', [invoiceId]);
+    // delete invoice instance
+    await pool.query('DELETE FROM invoice_instances WHERE id = $1', [invoiceId]);
+
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    console.error('Error deleting invoice:', error);
+    return NextResponse.json({ error: 'Failed to delete invoice' }, { status: 500 });
   }
 }

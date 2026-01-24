@@ -19,6 +19,7 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { InvoiceListSidebar } from '@/components/invoice-list-sidebar';
 import { Label } from '@/components/ui/label';
 
 interface TemplateData {
@@ -54,6 +55,8 @@ export default function Page() {
   const [saveFormDialogOpen, setSaveFormDialogOpen] = useState(false);
   const [formName, setFormName] = useState('');
   const [formDescription, setFormDescription] = useState('');
+  const [invoiceListOpen, setInvoiceListOpen] = useState(false);
+  const [savedInvoices, setSavedInvoices] = useState<any[]>([]);
 
   // Fetch template data when templateId changes
   const currentTemplateId = templateData?.template?.id;
@@ -75,6 +78,19 @@ export default function Page() {
       }
     } catch (error) {
       console.error('Error loading saved templates:', error);
+    }
+  };
+
+  const loadSavedInvoices = async () => {
+    if (!currentTemplateId) return;
+    try {
+      const res = await fetch(`/api/excel/invoice?templateId=${currentTemplateId}`);
+      if (res.ok) {
+        const data = await res.json();
+        setSavedInvoices(data.invoices || []);
+      }
+    } catch (err) {
+      console.error('Error loading invoices', err);
     }
   };
 
@@ -607,15 +623,55 @@ export default function Page() {
                     </p>
                   </div>
                   {professionalFormFields.length > 0 && (
-                    <Button
-                      onClick={() => setSaveFormDialogOpen(true)}
-                      variant="outline"
-                      size="sm"
-                      className="gap-2"
-                    >
-                      <Save className="h-4 w-4" />
-                      Save Form
-                    </Button>
+                    <div className="flex gap-2">
+                      <Button
+                        onClick={() => setSaveFormDialogOpen(true)}
+                        variant="outline"
+                        size="sm"
+                        className="gap-2"
+                      >
+                        <Save className="h-4 w-4" />
+                        Save Form
+                      </Button>
+                      <Button
+                        onClick={async () => {
+                          // Create next invoice: save current invoice then open invoice list and reset form
+                          try {
+                            const allData = {
+                              ...invoiceData,
+                              ...Object.fromEntries(manualFields.map((f) => [f.name, f.value])),
+                            };
+                            const invoiceNameAuto = `invoice_${Date.now()}`;
+                            const resp = await fetch('/api/excel/invoice', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ templateId: currentTemplateId, invoiceName: invoiceNameAuto, cellValues: allData }),
+                            });
+                            if (!resp.ok) throw new Error('Failed to create invoice');
+                            // refresh saved invoices and open sidebar
+                            await loadSavedInvoices();
+                            setInvoiceListOpen(true);
+                            // reset form values for next invoice
+                            setInvoiceData({});
+                            setInvoiceName('');
+                          } catch (err) {
+                            console.error('Create next invoice error', err);
+                            alert('Failed to create invoice');
+                          }
+                        }}
+                        size="sm"
+                        className="gap-2 bg-green-600 hover:bg-green-700"
+                      >
+                        Create Next Invoice
+                      </Button>
+                      <Button
+                        onClick={() => setInvoiceListOpen(true)}
+                        size="sm"
+                        className="gap-2 bg-blue-600 hover:bg-blue-700"
+                      >
+                        Saved Invoices
+                      </Button>
+                    </div>
                   )}
                 </div>
 
@@ -647,6 +703,19 @@ export default function Page() {
                   </div>
                 )}
               </div>
+            )}
+
+            {/* Invoice List Sidebar */}
+            {templateData && (
+              <>
+                <InvoiceListSidebar
+                  isOpen={invoiceListOpen}
+                  onClose={() => setInvoiceListOpen(false)}
+                  templateId={templateData.template.id}
+                  invoices={savedInvoices}
+                  refreshInvoices={loadSavedInvoices}
+                />
+              </>
             )}
 
             {/* Template Preview */}
