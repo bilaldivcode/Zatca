@@ -22,6 +22,8 @@ interface InvoiceEditFormProps {
   onRemoveField?: (fieldName: string) => void;
   initialValues?: Record<string, any>;
   isLoading?: boolean;
+  onChange?: (data: Record<string, any>) => void;
+  workflowRules?: any;
 }
 
 export function InvoiceEditForm({
@@ -32,9 +34,12 @@ export function InvoiceEditForm({
   onRemoveField,
   initialValues = {},
   isLoading = false,
+  onChange,
+  workflowRules,
 }: InvoiceEditFormProps) {
   const [formData, setFormData] = useState<Record<string, any>>(initialValues);
   const [isSaving, setIsSaving] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<Record<string,string>>({});
   const [calculatedValues, setCalculatedValues] = useState<Record<string, any>>({});
 
   // Initialize formula calculator
@@ -77,6 +82,62 @@ export function InvoiceEditForm({
     setCalculatedValues(newCalculatedValues);
   }, [formData, calculator, fieldToCellMap]);
 
+  // Update local state when parent initialValues changes
+  useEffect(() => {
+    try {
+      const prev = JSON.stringify((formData || {}));
+      const next = JSON.stringify((initialValues || {}));
+      if (prev !== next) setFormData(initialValues || {});
+    } catch {
+      setFormData(initialValues || {});
+    }
+  }, [initialValues]);
+
+  // Auto-fill client/workflow fields from workflowRules when available
+  useEffect(() => {
+    if (!workflowRules) return;
+    setFormData((prev) => {
+      const next = { ...prev };
+
+      const findField = (variants: string[]) => {
+        const v = variants.map((s) => s.toLowerCase());
+        const found = labels.find((lbl) => {
+          const name = (lbl.field_name || '').toLowerCase();
+          return v.some((vv) => name === vv || name.includes(vv));
+        });
+        return found?.field_name;
+      };
+
+      // customer name
+      const nameField = findField(['customer_name', 'customer', 'client_name', 'client']);
+      if (nameField && !next[nameField]) {
+        next[nameField] = workflowRules.customer_name || workflowRules.customerName || '';
+      }
+
+      // customer VAT
+      const vatField = findField(['customer_vat', 'vat', 'vat_number', 'vatno']);
+      if (vatField && !next[vatField]) {
+        next[vatField] = workflowRules.customer_vat || workflowRules.customerVat || '';
+      }
+
+      // invoice number (use current or starting)
+      const invField = findField(['invoice_number', 'invoice_no', 'invoicenumber', 'invoice']);
+      const invValue = workflowRules.current_invoice_number || workflowRules.starting_invoice_number || workflowRules.invoice_number || null;
+      if (invField && invValue != null && !next[invField]) {
+        next[invField] = String(invValue);
+      }
+
+      try {
+        const a = JSON.stringify(prev || {});
+        const b = JSON.stringify(next || {});
+        if (a === b) return prev;
+      } catch {
+        // fallthrough
+      }
+      return next;
+    });
+  }, [workflowRules, labels]);
+
   const formFields = useMemo(() => {
     return labels.map((label) => ({
       name: label.field_name,
@@ -89,19 +150,33 @@ export function InvoiceEditForm({
             .join(' '),
       // Check if this cell has a formula
       hasFormula: cellsData.some((cell) => cell.address === label.cell_reference && cell.formula),
+      // Determine data type preference: explicit override or infer from label
+      dataType: (label as any).data_type_override || (label as any).field_type || 'text',
     }));
   }, [labels, cellsData]);
 
   const handleChange = (fieldName: string, value: any) => {
-    setFormData((prev) => ({
-      ...prev,
-      [fieldName]: value,
-    }));
+    const next = { ...(formData || {}), [fieldName]: value };
+    setFormData(next);
+    if (onChange) onChange(next);
   };
 
   const handleSave = async () => {
     setIsSaving(true);
     try {
+      // client-side validation if workflowRules present
+      if (workflowRules) {
+        const mod = await import('@/lib/field-intelligence');
+        const result = mod.validateForm(formData, workflowRules);
+        if (!result.valid) {
+          setFieldErrors(result.errors);
+          setIsSaving(false);
+          return;
+        } else {
+          setFieldErrors({});
+        }
+      }
+
       await onSave(formData);
     } finally {
       setIsSaving(false);
@@ -157,22 +232,66 @@ export function InvoiceEditForm({
                   )}
                 </div>
               </div>
-              {field.hasFormula ? (
+                {field.hasFormula ? (
                 // Read-only field for calculated values
                 <div className="px-3 py-2 border border-gray-300 rounded-md bg-gray-50 text-gray-700">
                   {calculatedValues[field.name]?.toFixed?.(2) || calculatedValues[field.name] || '-'}
                 </div>
               ) : (
-                // Editable field for input values
-                <Input
-                  id={field.name}
-                  value={formData[field.name] || ''}
-                  onChange={(e) => handleChange(field.name, e.target.value)}
-                  placeholder={`Enter ${field.label.toLowerCase()}`}
-                  disabled={isSaving || isLoading}
-                />
+                  // Editable field for input values
+                  (field.dataType === 'date' ? (
+                    <div className="flex items-center gap-2">
+                      <Input
+                        id={field.name}
+                        value={formData[field.name] || ''}
+                        onChange={(e) => handleChange(field.name, e.target.value)}
+                        placeholder={`Enter ${field.label.toLowerCase()} (YYYY-MM-DD)`}
+                        disabled={isSaving || isLoading || (workflowRules && (field.name === 'customer_name' || field.name === 'customer_vat'))}
+                      />
+                      {/* hidden native date input to allow date picker — updates text field */}
+                      <input
+                        type="date"
+                        className="hidden"
+                        id={`native-${field.name}`}
+                        onChange={(e) => {
+                          const v = e.target.value; // yyyy-mm-dd
+                          handleChange(field.name, v);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const el = document.getElementById(`native-${field.name}`) as HTMLInputElement | null;
+                          if (el) el.showPicker ? el.showPicker() : el.click();
+                        }}
+                        className="px-2 py-1 border rounded bg-gray-50"
+                      >
+                        📅
+                      </button>
+                    </div>
+                  ) : (
+                    <Input
+                      id={field.name}
+                      value={formData[field.name] || ''}
+                      onChange={(e) => handleChange(field.name, e.target.value)}
+                      placeholder={`Enter ${field.label.toLowerCase()}`}
+                      disabled={isSaving || isLoading || (workflowRules && (field.name === 'customer_name' || field.name === 'customer_vat'))}
+                    />
+                  ))
               )}
-              <p className="text-xs text-gray-500">{field.cellAddress}</p>
+                {/* Inline validation for date fields against allowed months */}
+                {field.dataType === 'date' && formData[field.name] && workflowRules && Array.isArray(workflowRules.allowed_months) && workflowRules.allowed_months.length > 0 ? (
+                  (() => {
+                    const d = new Date(String(formData[field.name]));
+                    const invalid = isNaN(d.getTime()) || !workflowRules.allowed_months.includes(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`);
+                    return invalid ? <p className="text-sm text-orange-600 mt-1">Date month/year not allowed by workflow rules</p> : null;
+                  })()
+                ) : null}
+                {fieldErrors[field.name] ? (
+                  <p className="text-sm text-red-600 mt-1">{fieldErrors[field.name]}</p>
+                ) : (
+                  <p className="text-xs text-gray-500">{field.cellAddress}</p>
+                )}
             </div>
           ))}
 

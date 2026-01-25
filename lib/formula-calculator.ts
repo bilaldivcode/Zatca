@@ -14,22 +14,30 @@ export class FormulaCalculator {
   constructor(cellsData?: any[], initialValues?: Record<string, any>) {
     if (cellsData) {
       cellsData.forEach((cell) => {
-        this.cells[cell.address] = cell.value;
+        const key = String(cell.address || '').replace(/\$/g, '').toUpperCase();
+        this.cells[key] = cell.value;
         if (cell.formula) {
-          this.formulas.set(cell.address, cell.formula);
+          this.formulas.set(key, cell.formula);
         }
       });
     }
 
     if (initialValues) {
       Object.entries(initialValues).forEach(([key, value]) => {
-        this.cells[key] = value;
+        const k = String(key).replace(/\$/g, '').toUpperCase();
+        this.cells[k] = value;
       });
     }
   }
 
   setCellValue(cellAddress: string, value: string | number | null) {
-    this.cells[cellAddress] = value;
+    const k = String(cellAddress || '').replace(/\$/g, '').toUpperCase();
+    this.cells[k] = value;
+    try {
+      // lightweight debug log; avoid heavy logging in production
+      // use console.debug so developer console can filter it
+      console.debug('[FormulaCalculator] setCellValue', k, value);
+    } catch {}
   }
 
   setFieldValue(fieldName: string, value: string | number | null, fieldToCell: Map<string, string>) {
@@ -40,11 +48,14 @@ export class FormulaCalculator {
   }
 
   getCellValue(cellAddress: string): string | number | null {
-    const formula = this.formulas.get(cellAddress);
+    const key = String(cellAddress || '').replace(/\$/g, '').toUpperCase();
+    const formula = this.formulas.get(key);
     if (formula) {
       return this.evaluateFormula(formula);
     }
-    return this.cells[cellAddress] || 0;
+    // return stored value or 0 for numeric context
+    const v = this.cells[key];
+    return v !== undefined && v !== null ? v : 0;
   }
 
   private evaluateFormula(formula: string): number {
@@ -139,27 +150,61 @@ export class FormulaCalculator {
     parts.forEach((part) => {
       part = part.trim();
       const key = part.replace(/\$/g, '').toUpperCase();
-      const raw = this.cells[key] !== undefined ? this.cells[key] : part;
-      const num = typeof raw === 'number' ? raw : parseFloat(String(raw));
-      values.push(isNaN(num) ? 0 : num);
+      // if this looks like a cell ref, use stored cell value
+      if (/^[A-Z]+\d+$/.test(key)) {
+        const raw = this.cells[key];
+        const num = typeof raw === 'number' ? raw : parseFloat(String(raw));
+        values.push(isNaN(num) ? 0 : num);
+      } else {
+        const num = parseFloat(part);
+        values.push(isNaN(num) ? 0 : num);
+      }
     });
 
     return values;
   }
 
   private getRangeValues(start: string, end: string): number[] {
-    // Simplified range handling - in a real implementation, this would expand the range properly
     const values: number[] = [];
-    const startKey = start.replace(/\$/g, '').toUpperCase();
-    const endKey = end.replace(/\$/g, '').toUpperCase();
-    const startVal = this.cells[startKey];
-    const endVal = this.cells[endKey];
+    const s = start.replace(/\$/g, '').toUpperCase();
+    const e = end.replace(/\$/g, '').toUpperCase();
+    const parseAddr = (addr: string) => {
+      const m = addr.match(/^([A-Z]+)(\d+)$/);
+      if (!m) return null;
+      const colStr = m[1];
+      let col = 0;
+      for (let i = 0; i < colStr.length; i++) {
+        col = col * 26 + (colStr.charCodeAt(i) - 64);
+      }
+      // make zero-based
+      return { col: col - 1, row: parseInt(m[2], 10) - 1 };
+    };
 
-    if (typeof startVal === 'number') values.push(startVal);
-    else if (typeof startVal === 'string' && !isNaN(parseFloat(startVal))) values.push(parseFloat(startVal));
+    const sa = parseAddr(s);
+    const ea = parseAddr(e);
+    if (!sa || !ea) return values;
 
-    if (typeof endVal === 'number') values.push(endVal);
-    else if (typeof endVal === 'string' && !isNaN(parseFloat(endVal))) values.push(parseFloat(endVal));
+    const startRow = Math.min(sa.row, ea.row);
+    const endRow = Math.max(sa.row, ea.row);
+    const startCol = Math.min(sa.col, ea.col);
+    const endCol = Math.max(sa.col, ea.col);
+
+    for (let r = startRow; r <= endRow; r++) {
+      for (let c = startCol; c <= endCol; c++) {
+        // convert back to address
+        let colLetters = '';
+        let cc = c + 1;
+        while (cc > 0) {
+          const rem = (cc - 1) % 26;
+          colLetters = String.fromCharCode(65 + rem) + colLetters;
+          cc = Math.floor((cc - 1) / 26);
+        }
+        const addr = `${colLetters}${r + 1}`;
+        const raw = this.cells[addr];
+        const num = typeof raw === 'number' ? raw : parseFloat(String(raw));
+        values.push(isNaN(num) ? 0 : num);
+      }
+    }
 
     return values;
   }

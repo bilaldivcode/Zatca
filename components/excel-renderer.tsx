@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import { parseExcelStyle, cellStyleToCSS } from '@/lib/cell-styling';
+import { FormulaCalculator } from '@/lib/formula-calculator';
 
 interface Cell {
   address: string;
@@ -72,6 +73,47 @@ export function ExcelRenderer({
     return map;
   }, [cells]);
 
+  // Create a formula calculator for this sheet and apply invoiceData values
+  const calculator = useMemo(() => {
+    return new FormulaCalculator(cells || [], {});
+  }, [cells]);
+
+  const DEBUG = typeof window !== 'undefined' && window.location.search.includes('debug=excel');
+  const lastAppliedRef = React.useRef<string>('');
+  const [, setRenderTick] = React.useState(0);
+
+  // When invoiceData or labels change, set cell values in the calculator
+  React.useEffect(() => {
+    if (!calculator) return;
+    try {
+      const snapshot = JSON.stringify(invoiceData || {});
+      if (lastAppliedRef.current === snapshot) {
+        if (DEBUG) console.debug('[ExcelRenderer] invoiceData unchanged, skipping apply');
+        return;
+      }
+      lastAppliedRef.current = snapshot;
+
+      // apply invoiceData values to their mapped cell addresses
+      if (labels && Array.isArray(labels)) {
+        const applied: any = {};
+        labels.forEach((lbl: any) => {
+          const addr = lbl.cell_reference;
+          const field = lbl.field_name;
+          if (field && invoiceData && Object.prototype.hasOwnProperty.call(invoiceData, field)) {
+            const v = invoiceData[field];
+            calculator.setCellValue(addr, v);
+            applied[addr] = v;
+          }
+        });
+        if (DEBUG) console.debug('[ExcelRenderer] applied invoiceData -> addr map', applied);
+        // force a re-render so render-time reads reflect calculator updates
+        setRenderTick((t) => t + 1);
+      }
+    } catch (err) {
+      if (DEBUG) console.error('[ExcelRenderer] apply error', err);
+    }
+  }, [calculator, invoiceData, labels]);
+
   const isMergedCell = (row: number, col: number): boolean => {
     for (const merge of mergedCells) {
       if (
@@ -129,6 +171,14 @@ export function ExcelRenderer({
   };
 
   const getCellValue = (address: string) => {
+    // Prefer calculator-evaluated value (handles formulas and applied invoiceData)
+    try {
+      const val = calculator.getCellValue(address);
+      if (val !== undefined && val !== null) return val;
+    } catch (e) {
+      // fallthrough
+    }
+
     const label = cellLabelMap.get(address);
     if (label && invoiceData[label] !== undefined) {
       return invoiceData[label];

@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
+import { showToast } from '@/lib/toast';
 
 interface Invoice {
   id: number;
@@ -16,27 +16,40 @@ interface Props {
   templateId: number;
   invoices: Invoice[];
   refreshInvoices: () => Promise<void>;
+  workflowId?: number;
+  onDeleteSuccess?: (id: number) => void;
 }
 
-export function InvoiceListSidebar({ isOpen, onClose, templateId, invoices, refreshInvoices }: Props) {
+export function InvoiceListSidebar({ isOpen, onClose, templateId, invoices, refreshInvoices, workflowId, onDeleteSuccess }: Props) {
   const [selected, setSelected] = useState<Record<number, boolean>>({});
   const toggle = (id: number) => setSelected((s) => ({ ...s, [id]: !s[id] }));
 
   const downloadInvoice = async (id: number) => {
     try {
-      // Fetch invoice data and call export endpoint
-      const res = await fetch(`/api/excel/invoice?invoiceId=${id}`);
-      let respJson: any = null;
-      if (res.ok) respJson = await res.json();
+      // Try to find invoice in the provided `invoices` prop (workflow invoices or invoice instances)
+      const local = invoices.find((x: any) => x.id === id);
+      let invoiceData: any = null;
+      let invoiceName: string | undefined;
+      if (local) {
+        invoiceData = local.invoice_data || local.cell_values || local.cell_values_json || local.cell_values || null;
+        invoiceName = local.invoice_name || invoiceName;
+      }
 
-      // API may return { invoice: { ... } } or the invoice object directly; normalize it to `inv`
-      const inv = respJson?.invoice || respJson || {};
+      if (!invoiceData) {
+        // Fallback to fetching invoice instance endpoint
+        const res = await fetch(`/api/excel/invoice?invoiceId=${id}`);
+        let respJson: any = null;
+        if (res.ok) respJson = await res.json();
+        const inv = respJson?.invoice || respJson || {};
+        invoiceData = inv?.invoice_data || inv?.cell_values || {};
+        invoiceName = inv?.invoice_name || invoiceName;
+      }
 
-      // If server provides endpoint to export by invoiceId, call that; otherwise call export with cellValues
+      // Call export endpoint with the resolved invoice data
       const exportRes = await fetch('/api/excel/export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ templateId, cellValues: inv?.invoice_data || {}, invoiceName: inv?.invoice_name || `invoice_${id}` }),
+        body: JSON.stringify({ templateId, cellValues: invoiceData || {}, invoiceName: invoiceName || `invoice_${id}` }),
       });
 
       if (!exportRes.ok) throw new Error('Export failed');
@@ -45,7 +58,7 @@ export function InvoiceListSidebar({ isOpen, onClose, templateId, invoices, refr
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${inv?.invoice_name || 'invoice'}_${id}.xlsx`;
+      a.download = `${invoiceName || 'invoice'}_${id}.xlsx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -88,16 +101,31 @@ export function InvoiceListSidebar({ isOpen, onClose, templateId, invoices, refr
   const removeInvoice = async (id: number) => {
     if (!confirm('Remove this saved invoice?')) return;
     try {
-      const res = await fetch('/api/excel/invoice', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ invoiceId: id }),
-      });
+      // Optimistically update parent/UI
+      if (onDeleteSuccess) onDeleteSuccess(id);
+
+      let res: Response;
+      if (typeof (workflowId) === 'number' && workflowId > 0) {
+        res = await fetch(`/api/workflows/${workflowId}/invoices`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ invoiceId: id }),
+        });
+      } else {
+        res = await fetch('/api/excel/invoice', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ invoiceId: id }),
+        });
+      }
+
       if (!res.ok) throw new Error('Delete failed');
       await refreshInvoices();
+      showToast('Saved invoice removed', 'success');
     } catch (error) {
       console.error('Delete invoice error', error);
-      alert('Failed to delete invoice');
+      showToast('Failed to delete invoice', 'error');
+      try { await refreshInvoices(); } catch {}
     }
   };
 
