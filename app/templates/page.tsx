@@ -30,17 +30,30 @@ export default function TemplatesPage() {
     if (!confirm('Delete this template? This cannot be undone.')) return;
     setDeletingId(id);
     try {
-      const res = await fetch('/api/excel/templates', {
+      // initial delete attempt
+      let res = await fetch('/api/excel/templates', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ templateId: id }),
       });
-      const json = await res.json();
+      let json = await res.json().catch(() => ({}));
+      if (res.status === 409 && json.inUse) {
+        const proceed = confirm(`This template is used by ${json.refs} saved invoice(s). Delete anyway?`);
+        if (!proceed) return;
+        // send forced delete
+        res = await fetch('/api/excel/templates', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ templateId: id, force: true }),
+        });
+        json = await res.json().catch(() => ({}));
+      }
+
       if (!res.ok) throw new Error(json.error || 'Delete failed');
       setTemplates((t) => t.filter((x) => x.id !== id));
     } catch (err) {
       console.error('Failed to delete template', err);
-      alert('Failed to delete template');
+      alert(err?.message || 'Failed to delete template');
     } finally {
       setDeletingId(null);
     }

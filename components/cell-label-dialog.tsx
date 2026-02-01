@@ -63,12 +63,12 @@ export function CellLabelDialog({
       } else if (currentLabel && typeof currentLabel === 'object') {
         setLabelName(currentLabel.field_name || generateFieldNameFromCell(cellAddress));
         setDisplayLabel(currentLabel.display_label || '');
+        setDataType((currentLabel.data_type_override as string) || (currentLabel.field_type as string) || 'text');
       } else {
         setLabelName(generateFieldNameFromCell(cellAddress));
         setDisplayLabel('');
       }
 
-      setDataType('text');
     }
   }, [open, cellAddress, currentLabel]);
 

@@ -206,7 +206,8 @@ export function InvoiceEditForm({
       </CardHeader>
       <CardContent>
         <div className="space-y-6">
-          {formFields.map((field) => (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {formFields.map((field) => (
             <div key={field.name} className="grid gap-2">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
@@ -238,46 +239,141 @@ export function InvoiceEditForm({
                   {calculatedValues[field.name]?.toFixed?.(2) || calculatedValues[field.name] || '-'}
                 </div>
               ) : (
-                  // Editable field for input values
-                  (field.dataType === 'date' ? (
-                    <div className="flex items-center gap-2">
+                  // Editable field for input values with type-specific rendering
+                  (() => {
+                    const dt = field.dataType;
+                    if (dt === 'date') {
+                      return (
+                        <div className="flex items-center gap-2">
+                          <Input
+                            id={field.name}
+                            value={formData[field.name] || ''}
+                            onChange={(e) => handleChange(field.name, e.target.value)}
+                            placeholder={`Enter ${field.label.toLowerCase()} (YYYY-MM-DD)`}
+                            disabled={isSaving || isLoading || (workflowRules && (field.name === 'customer_name' || field.name === 'customer_vat'))}
+                          />
+                          <input
+                            type="date"
+                            className="hidden"
+                            id={`native-${field.name}`}
+                            onChange={(e) => {
+                              const v = e.target.value; // yyyy-mm-dd
+                              handleChange(field.name, v);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const el = document.getElementById(`native-${field.name}`) as HTMLInputElement | null;
+                              if (el) el.showPicker ? el.showPicker() : el.click();
+                            }}
+                            className="px-2 py-1 border rounded bg-gray-50"
+                          >
+                            📅
+                          </button>
+                        </div>
+                      );
+                    }
+
+                    if (dt === 'number' || dt === 'decimal') {
+                      return (
+                        <Input
+                          id={field.name}
+                          type="number"
+                          step={dt === 'decimal' ? '0.01' : '1'}
+                          value={formData[field.name] ?? ''}
+                          onChange={(e) => handleChange(field.name, e.target.value === '' ? '' : Number(e.target.value))}
+                          placeholder={`Enter ${field.label.toLowerCase()}`}
+                          disabled={isSaving || isLoading}
+                        />
+                      );
+                    }
+
+                    if (dt === 'currency') {
+                      return (
+                        <Input
+                          id={field.name}
+                          type="number"
+                          step="0.01"
+                          value={formData[field.name] ?? ''}
+                          onChange={(e) => handleChange(field.name, e.target.value === '' ? '' : Number(e.target.value))}
+                          placeholder={`Enter ${field.label.toLowerCase()}`}
+                          disabled={isSaving || isLoading}
+                        />
+                      );
+                    }
+
+                    if (dt === 'image') {
+                      const current = typeof formData[field.name] === 'string' ? { dataUrl: formData[field.name] } : (formData[field.name] || {});
+                      return (
+                        <div className="flex flex-col gap-2">
+                          <input
+                            id={field.name}
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => {
+                              const file = e.target.files && e.target.files[0];
+                              if (!file) return;
+                              const reader = new FileReader();
+                              reader.onload = () => {
+                                handleChange(field.name, { dataUrl: reader.result, width: current.width, height: current.height });
+                              };
+                              reader.readAsDataURL(file);
+                            }}
+                            disabled={isSaving || isLoading}
+                          />
+                          {current.dataUrl && (
+                            <div className="mt-2 flex items-start gap-3">
+                              <img src={current.dataUrl} alt={field.label} className="max-h-32 rounded border" />
+                              <div className="flex flex-col gap-2">
+                                <label className="text-xs text-gray-600">Width (px)</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={current.width || ''}
+                                  onChange={(e) => handleChange(field.name, { dataUrl: current.dataUrl, width: e.target.value ? Number(e.target.value) : undefined, height: current.height })}
+                                  className="w-24 px-2 py-1 border rounded"
+                                />
+                                <label className="text-xs text-gray-600">Height (px)</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={current.height || ''}
+                                  onChange={(e) => handleChange(field.name, { dataUrl: current.dataUrl, width: current.width, height: e.target.value ? Number(e.target.value) : undefined })}
+                                  className="w-24 px-2 py-1 border rounded"
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    if (dt === 'arabic_text') {
+                      return (
+                        <Textarea
+                          id={field.name}
+                          value={formData[field.name] || ''}
+                          onChange={(e) => handleChange(field.name, e.target.value)}
+                          placeholder={`Enter ${field.label.toLowerCase()}`}
+                          dir="rtl"
+                          className="text-right"
+                          disabled={isSaving || isLoading}
+                        />
+                      );
+                    }
+
+                    // default: text input
+                    return (
                       <Input
                         id={field.name}
                         value={formData[field.name] || ''}
                         onChange={(e) => handleChange(field.name, e.target.value)}
-                        placeholder={`Enter ${field.label.toLowerCase()} (YYYY-MM-DD)`}
+                        placeholder={`Enter ${field.label.toLowerCase()}`}
                         disabled={isSaving || isLoading || (workflowRules && (field.name === 'customer_name' || field.name === 'customer_vat'))}
                       />
-                      {/* hidden native date input to allow date picker — updates text field */}
-                      <input
-                        type="date"
-                        className="hidden"
-                        id={`native-${field.name}`}
-                        onChange={(e) => {
-                          const v = e.target.value; // yyyy-mm-dd
-                          handleChange(field.name, v);
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const el = document.getElementById(`native-${field.name}`) as HTMLInputElement | null;
-                          if (el) el.showPicker ? el.showPicker() : el.click();
-                        }}
-                        className="px-2 py-1 border rounded bg-gray-50"
-                      >
-                        📅
-                      </button>
-                    </div>
-                  ) : (
-                    <Input
-                      id={field.name}
-                      value={formData[field.name] || ''}
-                      onChange={(e) => handleChange(field.name, e.target.value)}
-                      placeholder={`Enter ${field.label.toLowerCase()}`}
-                      disabled={isSaving || isLoading || (workflowRules && (field.name === 'customer_name' || field.name === 'customer_vat'))}
-                    />
-                  ))
+                    );
+                  })()
               )}
                 {/* Inline validation for date fields against allowed months */}
                 {field.dataType === 'date' && formData[field.name] && workflowRules && Array.isArray(workflowRules.allowed_months) && workflowRules.allowed_months.length > 0 ? (
@@ -294,6 +390,7 @@ export function InvoiceEditForm({
                 )}
             </div>
           ))}
+          </div>
 
           <div className="flex gap-2 pt-4">
             <Button onClick={handleSave} disabled={isSaving || isLoading} className="flex-1">

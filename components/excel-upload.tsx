@@ -25,7 +25,7 @@ export function ExcelUpload({ onUploadSuccess, isLoading = false }: ExcelUploadP
     formData.append('file', file);
 
     try {
-      const response = await fetch('/api/excel/upload', {
+      const response = await fetch('/api/excel/upload?save=false', {
         method: 'POST',
         body: formData,
       });

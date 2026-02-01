@@ -52,9 +52,10 @@ export default function Page() {
   const [saveTemplateDialogOpen, setSaveTemplateDialogOpen] = useState(false);
   const [templateConfigName, setTemplateConfigName] = useState('');
   const [templateConfigDescription, setTemplateConfigDescription] = useState('');
-  const [saveFormDialogOpen, setSaveFormDialogOpen] = useState(false);
-  const [formName, setFormName] = useState('');
-  const [formDescription, setFormDescription] = useState('');
+  
+  // Pending uploaded file (base64) until user explicitly saves template
+  const [pendingFileBase64, setPendingFileBase64] = useState<string | null>(null);
+  const [pendingFileName, setPendingFileName] = useState<string | null>(null);
   const [invoiceListOpen, setInvoiceListOpen] = useState(false);
   const [savedInvoices, setSavedInvoices] = useState<any[]>([]);
 
@@ -112,14 +113,20 @@ export default function Page() {
       rowHeights: Array.isArray(data.rowHeights) ? data.rowHeights : [],
     };
 
-    // Initially set with upload response data
+    // Initially set with upload response data (NOT persisted yet)
     setTemplateData({
-      template: templateObj,
+      template: { ...templateObj, id: data.templateId || null },
       cells: Array.isArray(data.cellsData) ? data.cellsData : [],
       labels: [],
     });
 
-    setCurrentTemplateId(data.templateId);
+    // Store pending file bytes so the template is not persisted until user saves
+    if (data.fileBase64) {
+      setPendingFileBase64(data.fileBase64);
+    }
+    if (data.fileName) {
+      setPendingFileName(data.fileName);
+    }
   };
 
   const handleCellSelect = (address: string, row: number, col: number) => {
@@ -138,68 +145,101 @@ export default function Page() {
   };
 
   const handleLabelSave = async (labelName: string, displayLabel: string, dataType: string) => {
-    if (!selectedCell || !currentTemplateId) return;
+    if (!selectedCell) return;
 
-    try {
-      const response = await fetch('/api/excel/label', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          templateId: currentTemplateId,
-          cellReference: selectedCell,
-          fieldName: labelName,
-          displayLabel: displayLabel,
-          dataType: dataType,
-          action: 'add',
-        }),
-      });
+    // Build label object
+    const newLabel = {
+      cell_reference: selectedCell,
+      field_name: labelName,
+      display_label: displayLabel || labelName,
+      data_type_override: dataType || 'text',
+    };
 
-      if (response.ok) {
-        // Refresh template data
-        const refreshResponse = await fetch(`/api/excel/template?id=${currentTemplateId}`);
-        if (refreshResponse.ok) {
-          const fullData = await refreshResponse.json();
-          setTemplateData((prev) => ({
-            template: fullData.template,
-            cells: prev?.cells || [],
-            labels: fullData.labels,
-          }));
+    // If template persisted, save via API; otherwise store locally until Save Template
+    if (currentTemplateId) {
+      try {
+        const response = await fetch('/api/excel/label', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            templateId: currentTemplateId,
+            cellReference: selectedCell,
+            fieldName: labelName,
+            displayLabel: displayLabel,
+            dataType: dataType,
+            action: 'add',
+          }),
+        });
+
+        if (response.ok) {
+          // Refresh template data from server to get canonical labels
+          const refreshResponse = await fetch(`/api/excel/template?id=${currentTemplateId}`);
+          if (refreshResponse.ok) {
+            const fullData = await refreshResponse.json();
+            setTemplateData((prev) => ({
+              template: fullData.template,
+              cells: prev?.cells || [],
+              labels: fullData.labels,
+            }));
+          }
         }
+      } catch (error) {
+        console.error('Error saving label:', error);
       }
-    } catch (error) {
-      console.error('Error saving label:', error);
+    } else {
+      // Local label: add to templateData.labels so professional form updates immediately
+      setTemplateData((prev) => {
+        if (!prev) return prev;
+        const existing = prev.labels || [];
+        // Replace existing label for the same cell_reference or field_name, otherwise append
+        const filtered = existing.filter((l: any) => {
+          return String(l.cell_reference).replace(/\$/g, '').toUpperCase() !== String(newLabel.cell_reference).replace(/\$/g, '').toUpperCase() &&
+                 String(l.field_name).toUpperCase() !== String(newLabel.field_name).toUpperCase();
+        });
+        return { ...prev, labels: [...filtered, newLabel] };
+      });
     }
+
+    // Close label dialog
+    setLabelDialogOpen(false);
   };
 
   const handleLabelDelete = async () => {
-    if (!selectedCell || !currentTemplateId) return;
+    if (!selectedCell) return;
 
-    try {
-      const response = await fetch('/api/excel/label', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          templateId: currentTemplateId,
-          cellReference: selectedCell,
-          action: 'delete',
-        }),
-      });
+    if (currentTemplateId) {
+      try {
+        const response = await fetch('/api/excel/label', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            templateId: currentTemplateId,
+            cellReference: selectedCell,
+            action: 'delete',
+          }),
+        });
 
-      if (response.ok) {
-        // Refresh template data
-        const refreshResponse = await fetch(`/api/excel/template?id=${currentTemplateId}`);
-        if (refreshResponse.ok) {
-          const fullData = await refreshResponse.json();
-          setTemplateData((prev) => ({
-            template: fullData.template,
-            cells: prev?.cells || [],
-            labels: fullData.labels,
-          }));
+        if (response.ok) {
+          // Refresh template data
+          const refreshResponse = await fetch(`/api/excel/template?id=${currentTemplateId}`);
+          if (refreshResponse.ok) {
+            const fullData = await refreshResponse.json();
+            setTemplateData((prev) => ({ template: fullData.template, cells: prev?.cells || [], labels: fullData.labels }));
+          }
         }
+      } catch (error) {
+        console.error('Error deleting label:', error);
       }
-    } catch (error) {
-      console.error('Error deleting label:', error);
+    } else {
+      // Remove local-only label
+      setTemplateData((prev) => {
+        if (!prev) return prev;
+        const filtered = (prev.labels || []).filter((l: any) => String(l.cell_reference).replace(/\$/g, '').toUpperCase() !== String(selectedCell).replace(/\$/g, '').toUpperCase());
+        return { ...prev, labels: filtered };
+      });
     }
+
+    setLabelDialogOpen(false);
   };
 
   const handleCreateInvoice = async () => {
@@ -236,16 +276,24 @@ export default function Page() {
 
   // Apply form values to the template and recalculate formula cells
   const handleApplyValues = async (cellValues: Record<string, any>) => {
-    if (!currentTemplateId) {
+    if (!currentTemplateId && !pendingFileBase64) {
       alert('No template selected');
       return;
     }
     setIsSaving(true);
     try {
+      const body: any = { cellValues };
+      if (currentTemplateId) body.templateId = currentTemplateId;
+      else {
+        body.fileBase64 = pendingFileBase64;
+        body.fileName = pendingFileName;
+        body.labels = templateData?.labels || [];
+      }
+
       const res = await fetch('/api/excel/apply-values', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ templateId: currentTemplateId, cellValues }),
+        body: JSON.stringify(body),
       });
 
       if (res.ok) {
@@ -300,44 +348,89 @@ export default function Page() {
   };
 
   const handleRemoveField = async (fieldName: string) => {
-    if (!currentTemplateId) return;
     const label = templateData?.labels?.find((l: any) => l.field_name === fieldName);
     if (!label) return;
-    try {
-      const response = await fetch('/api/excel/label', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          templateId: currentTemplateId,
-          cellReference: label.cell_reference,
-          action: 'delete',
-        }),
-      });
-      if (response.ok) {
-        const refreshResponse = await fetch(`/api/excel/template?id=${currentTemplateId}`);
-        if (refreshResponse.ok) {
-          const fullData = await refreshResponse.json();
-          setTemplateData((prev) => ({ template: fullData.template, cells: prev?.cells || [], labels: fullData.labels }));
+
+    // If template is persisted, call API to delete and refresh; otherwise remove local label
+    if (currentTemplateId) {
+      try {
+        const response = await fetch('/api/excel/label', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            templateId: currentTemplateId,
+            cellReference: label.cell_reference,
+            action: 'delete',
+          }),
+        });
+        if (response.ok) {
+          const refreshResponse = await fetch(`/api/excel/template?id=${currentTemplateId}`);
+          if (refreshResponse.ok) {
+            const fullData = await refreshResponse.json();
+            setTemplateData((prev) => ({ template: fullData.template, cells: prev?.cells || [], labels: fullData.labels }));
+          }
         }
+      } catch (error) {
+        console.error('Error removing field:', error);
       }
-    } catch (error) {
-      console.error('Error removing field:', error);
+    } else {
+      // Remove local-only label and clear any invoice data entry for it
+      setTemplateData((prev) => {
+        if (!prev) return prev;
+        const filtered = (prev.labels || []).filter((l: any) => l.field_name !== fieldName);
+        return { ...prev, labels: filtered };
+      });
+      setInvoiceData((prev) => {
+        const copy = { ...(prev || {}) };
+        delete copy[fieldName];
+        return copy;
+      });
     }
   };
 
   const handleSaveTemplateConfig = async () => {
-    if (!templateConfigName.trim() || !currentTemplateId) {
+    if (!templateConfigName.trim()) {
       alert('Please enter a template configuration name');
       return;
     }
 
     setIsSaving(true);
     try {
+      let templateId = currentTemplateId;
+
+      // If template isn't persisted yet, persist the uploaded bytes first
+      if (!templateId) {
+        if (!pendingFileBase64 || !pendingFileName) {
+          alert('No uploaded template to save. Please upload a template first.');
+          setIsSaving(false);
+          return;
+        }
+
+        // Persist the file - upload?save=true accepts JSON base64 body
+        const persistRes = await fetch('/api/excel/upload?save=true', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fileBase64: pendingFileBase64, fileName: pendingFileName }),
+        });
+
+        if (!persistRes.ok) {
+          const err = await persistRes.json().catch(() => ({}));
+          throw new Error(err.error || 'Failed to save template file');
+        }
+
+        const persistData = await persistRes.json();
+        templateId = persistData.templateId;
+
+        // update local template id so subsequent actions use the persisted id
+        setTemplateData((prev) => prev ? ({ ...prev, template: { ...(prev.template || {}), id: templateId } }) : prev);
+      }
+
+      // Now save the template configuration using the persisted template id
       const response = await fetch('/api/excel/template-config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          templateId: currentTemplateId,
+          templateId,
           configName: templateConfigName,
           configDescription: templateConfigDescription,
         }),
@@ -349,6 +442,61 @@ export default function Page() {
         setTemplateConfigDescription('');
         setSaveTemplateDialogOpen(false);
         await loadSavedTemplates();
+        // clear pending file since it's now saved
+        setPendingFileBase64(null);
+        setPendingFileName(null);
+        // Persist any pending labels that were created locally while template was unsaved
+        try {
+          const localLabels = templateData?.labels || [];
+          if (localLabels.length > 0) {
+            const payload = localLabels.map((lbl: any) => ({
+              cell_reference: lbl.cell_reference || lbl.cellReference,
+              field_name: lbl.field_name || lbl.fieldName || lbl.field_name,
+              display_label: lbl.display_label || lbl.displayLabel || lbl.display_label,
+              data_type_override: lbl.data_type_override || lbl.dataType || 'text',
+            }));
+
+            await fetch('/api/excel/labels', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ templateId, labels: payload }),
+            });
+          }
+        } catch (err) {
+          console.warn('Failed to persist local labels', err);
+        }
+
+        // Also save the current form configuration with the template so forms persist together
+        try {
+          const formResp = await fetch('/api/excel/form-template', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              templateId,
+              formName: `${templateConfigName} Form`,
+              formDescription: templateConfigDescription || '',
+              labeledFieldsConfig: allLabeledFields,
+            }),
+          });
+          if (!formResp.ok) {
+            console.warn('Failed to save associated form configuration');
+          }
+        } catch (err) {
+          console.warn('Error saving associated form config', err);
+        }
+        // Refresh template data from server to load persisted labels
+        try {
+          const refreshed = await fetch(`/api/excel/template?id=${templateId}`);
+          if (refreshed.ok) {
+            const fullData = await refreshed.json();
+            setTemplateData((prev) => ({ template: fullData.template, cells: prev?.cells || [], labels: fullData.labels }));
+          }
+        } catch (err) {
+          console.warn('Failed to refresh template after save', err);
+        }
+      } else {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to save template configuration');
       }
     } catch (error) {
       console.error('Error saving template config:', error);
@@ -449,38 +597,7 @@ export default function Page() {
     };
   }) || [];
 
-  const handleSaveForm = async () => {
-    if (!formName.trim() || !currentTemplateId) {
-      alert('Please enter a form name');
-      return;
-    }
-
-    setIsSaving(true);
-    try {
-      const response = await fetch('/api/excel/form-template', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          templateId: currentTemplateId,
-          formName: formName,
-          formDescription: formDescription,
-          labeledFieldsConfig: allLabeledFields,
-        }),
-      });
-
-      if (response.ok) {
-        alert('Form configuration saved successfully!');
-        setFormName('');
-        setFormDescription('');
-        setSaveFormDialogOpen(false);
-      }
-    } catch (error) {
-      console.error('Error saving form:', error);
-      alert('Failed to save form');
-    } finally {
-      setIsSaving(false);
-    }
-  };
+  // Form saving removed: form configurations will be saved with template on Save Template
 
   const handleFieldChange = (fieldName: string, value: any) => {
     setInvoiceData((prev) => ({ ...prev, [fieldName]: value }));
@@ -557,9 +674,9 @@ export default function Page() {
     <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 p-6">
       <div className="max-w-7xl mx-auto">
         <div className="mb-8">
-          <h1 className="text-4xl font-bold text-gray-900 mb-2">Excel Invoice Editor</h1>
+          <h1 className="text-4xl font-bold text-gray-900 mb-2">Excel Invoice Template Maker</h1>
           <p className="text-gray-600">
-            Upload your invoice template, label cells, and create customizable invoices
+            Upload an invoice template, label cells, and build the form configuration. Save the template to persist and use it in workflows.
           </p>
         </div>
 
@@ -591,15 +708,22 @@ export default function Page() {
                 </Button>
               </div>
               <div className="flex gap-2">
-                <Button
-                  onClick={() => setSaveTemplateDialogOpen(true)}
-                  variant="outline"
-                  size="sm"
-                  className="gap-2"
-                >
-                  <Save className="h-4 w-4" />
-                  Save Template
-                </Button>
+                <div className="flex items-center gap-3">
+                  {pendingFileBase64 && !currentTemplateId && (
+                    <div className="text-sm text-yellow-700 bg-yellow-100 px-3 py-1 rounded-md">
+                      Unsaved template — Save to persist
+                    </div>
+                  )}
+                  <Button
+                    onClick={() => setSaveTemplateDialogOpen(true)}
+                    variant="outline"
+                    size="sm"
+                    className="gap-2"
+                  >
+                    <Save className="h-4 w-4" />
+                    Save Template
+                  </Button>
+                </div>
                 <Button
                   onClick={handleExportInvoice}
                   size="sm"
@@ -622,57 +746,7 @@ export default function Page() {
                         : 'Update invoice information using the fields below'}
                     </p>
                   </div>
-                  {professionalFormFields.length > 0 && (
-                    <div className="flex gap-2">
-                      <Button
-                        onClick={() => setSaveFormDialogOpen(true)}
-                        variant="outline"
-                        size="sm"
-                        className="gap-2"
-                      >
-                        <Save className="h-4 w-4" />
-                        Save Form
-                      </Button>
-                      <Button
-                        onClick={async () => {
-                          // Create next invoice: save current invoice then open invoice list and reset form
-                          try {
-                            const allData = {
-                              ...invoiceData,
-                              ...Object.fromEntries(manualFields.map((f) => [f.name, f.value])),
-                            };
-                            const invoiceNameAuto = `invoice_${Date.now()}`;
-                            const resp = await fetch('/api/excel/invoice', {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ templateId: currentTemplateId, invoiceName: invoiceNameAuto, cellValues: allData }),
-                            });
-                            if (!resp.ok) throw new Error('Failed to create invoice');
-                            // refresh saved invoices and open sidebar
-                            await loadSavedInvoices();
-                            setInvoiceListOpen(true);
-                            // reset form values for next invoice
-                            setInvoiceData({});
-                            setInvoiceName('');
-                          } catch (err) {
-                            console.error('Create next invoice error', err);
-                            alert('Failed to create invoice');
-                          }
-                        }}
-                        size="sm"
-                        className="gap-2 bg-green-600 hover:bg-green-700"
-                      >
-                        Create Next Invoice
-                      </Button>
-                      <Button
-                        onClick={() => setInvoiceListOpen(true)}
-                        size="sm"
-                        className="gap-2 bg-blue-600 hover:bg-blue-700"
-                      >
-                        Saved Invoices
-                      </Button>
-                    </div>
-                  )}
+                  {/* professional form actions removed per workflow requirements */}
                 </div>
 
                 {professionalFormFields.length > 0 ? (
@@ -681,6 +755,7 @@ export default function Page() {
                         field_name: f.name,
                         cell_reference: f.cellReference,
                         display_label: f.label,
+                        data_type_override: f.dataType,
                       }))}
                     cellsData={templateData?.cells || []}
                     onSave={async (data) => {
@@ -843,53 +918,7 @@ export default function Page() {
           </DialogContent>
         </Dialog>
 
-        {/* Save Form Configuration Dialog */}
-        <Dialog open={saveFormDialogOpen} onOpenChange={setSaveFormDialogOpen}>
-          <DialogContent className="max-w-md">
-            <DialogHeader>
-              <DialogTitle>Save Form Configuration</DialogTitle>
-              <DialogDescription>
-                Save the form configuration you created for this template
-              </DialogDescription>
-            </DialogHeader>
-
-            <div className="grid gap-4 py-4">
-              <div className="grid gap-2">
-                <Label htmlFor="form-name">Form Name</Label>
-                <Input
-                  id="form-name"
-                  placeholder="e.g., Standard Invoice Form"
-                  value={formName}
-                  onChange={(e) => setFormName(e.target.value)}
-                  disabled={isSaving}
-                />
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="form-description">Description (Optional)</Label>
-                <Input
-                  id="form-description"
-                  placeholder="Add a brief description of this form"
-                  value={formDescription}
-                  onChange={(e) => setFormDescription(e.target.value)}
-                  disabled={isSaving}
-                />
-              </div>
-            </div>
-
-            <DialogFooter>
-              <Button
-                variant="outline"
-                onClick={() => setSaveFormDialogOpen(false)}
-                disabled={isSaving}
-              >
-                Cancel
-              </Button>
-              <Button onClick={handleSaveForm} disabled={isSaving}>
-                {isSaving ? 'Saving...' : 'Save Form'}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        {/* Save Form removed: form configs are saved as part of the template save flow */}
 
         {/* Create Invoice Dialog */}
         <Dialog open={invoiceDialogOpen} onOpenChange={setInvoiceDialogOpen}>

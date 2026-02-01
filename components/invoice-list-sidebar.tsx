@@ -6,8 +6,12 @@ import { showToast } from '@/lib/toast';
 
 interface Invoice {
   id: number;
-  invoice_name: string;
+  invoice_name?: string;
   created_at?: string;
+  // optional payload shapes returned from server for different invoice types
+  invoice_data?: Record<string, any>;
+  cell_values?: Record<string, any>;
+  cell_values_json?: Record<string, any>;
 }
 
 interface Props {

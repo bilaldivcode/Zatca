@@ -15,7 +15,11 @@ export class FormulaCalculator {
     if (cellsData) {
       cellsData.forEach((cell) => {
         const key = String(cell.address || '').replace(/\$/g, '').toUpperCase();
-        this.cells[key] = cell.value;
+        // Only store the value if it's not a formula cell
+        // Formula cells will be calculated on demand
+        if (!cell.formula) {
+          this.cells[key] = cell.value !== undefined ? cell.value : cell.cell_value;
+        }
         if (cell.formula) {
           this.formulas.set(key, cell.formula);
         }
@@ -33,11 +37,7 @@ export class FormulaCalculator {
   setCellValue(cellAddress: string, value: string | number | null) {
     const k = String(cellAddress || '').replace(/\$/g, '').toUpperCase();
     this.cells[k] = value;
-    try {
-      // lightweight debug log; avoid heavy logging in production
-      // use console.debug so developer console can filter it
-      console.debug('[FormulaCalculator] setCellValue', k, value);
-    } catch {}
+    // intentionally no logging in production
   }
 
   setFieldValue(fieldName: string, value: string | number | null, fieldToCell: Map<string, string>) {
@@ -53,9 +53,14 @@ export class FormulaCalculator {
     if (formula) {
       return this.evaluateFormula(formula);
     }
-    // return stored value or 0 for numeric context
+    // Get stored value
     const v = this.cells[key];
-    return v !== undefined && v !== null ? v : 0;
+    
+    // Return 0 for undefined, null, or empty string (for numeric operations)
+    if (v === undefined || v === null) return 0;
+    if (typeof v === 'string' && v.trim() === '') return 0;
+    
+    return v;
   }
 
   private evaluateFormula(formula: string): number {
@@ -63,31 +68,50 @@ export class FormulaCalculator {
       // Remove leading equals sign
       let expr = formula.replace(/^=/, '');
 
-      // Replace cell references with their values
-      expr = this.replaceCellReferences(expr);
-
-      // Handle common Excel functions
+      // Handle common Excel functions first (so ranges like SUM(A1:A10) are expanded properly)
       expr = this.handleExcelFunctions(expr);
+
+      // Replace remaining cell references with their values
+      expr = this.replaceCellReferences(expr);
 
       // Evaluate the expression
       // Use Function constructor instead of eval for better security
       // eslint-disable-next-line no-new-func
       const result = new Function('return ' + expr)();
-      return typeof result === 'number' ? result : 0;
+
+      return typeof result === 'number' && !isNaN(result) ? result : 0;
     } catch (error) {
-      console.error('[v0] Error evaluating formula:', formula, error);
       return 0;
     }
   }
 
   private replaceCellReferences(expr: string): string {
+    const DEBUG = typeof window !== 'undefined' && window.location.search.includes('debug=excel');
     // Replace cell references like A1, B2, $A$1, etc. with their values
     const cellRefPattern = /\$?[A-Z]+\$?\d+/gi;
     return expr.replace(cellRefPattern, (match) => {
       const key = match.replace(/\$/g, '').toUpperCase();
-      const value = this.cells[key];
+      
+      // Get the value by calling getCellValue (which handles formulas recursively)
+      const value = this.getCellValue(key);
+      
+      if (DEBUG) console.log('[FormulaCalculator][replaceCellReferences]', key, '=', value, 'type:', typeof value);
+      
+      // Handle numbers
       if (typeof value === 'number') return value.toString();
-      if (typeof value === 'string' && !isNaN(parseFloat(value))) return parseFloat(value).toString();
+      
+      // Handle strings
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        // Empty string should be treated as 0
+        if (trimmed === '') return '0';
+        // Numeric string
+        if (!isNaN(parseFloat(trimmed))) return parseFloat(trimmed).toString();
+        // Non-numeric string
+        return '0';
+      }
+      
+      // Null, undefined, or other - treat as 0
       return '0';
     });
   }
@@ -122,10 +146,11 @@ export class FormulaCalculator {
 
     // IF function: =IF(condition, true_value, false_value)
     result = result.replace(/IF\s*\(\s*([^,]+),\s*([^,]+),\s*([^)]+)\s*\)/gi, (match, condition, trueVal, falseVal) => {
-      // Simple condition evaluation
+      // Evaluate condition after replacing any cell refs inside it
       try {
+        const condExpr = this.replaceCellReferences(condition);
         // eslint-disable-next-line no-new-func
-        const condResult = new Function('return ' + condition)();
+        const condResult = new Function('return ' + condExpr)();
         return condResult ? trueVal.trim() : falseVal.trim();
       } catch {
         return falseVal.trim();
@@ -150,9 +175,9 @@ export class FormulaCalculator {
     parts.forEach((part) => {
       part = part.trim();
       const key = part.replace(/\$/g, '').toUpperCase();
-      // if this looks like a cell ref, use stored cell value
+      // if this looks like a cell ref, evaluate via getCellValue (handles formulas)
       if (/^[A-Z]+\d+$/.test(key)) {
-        const raw = this.cells[key];
+        const raw = this.getCellValue(key);
         const num = typeof raw === 'number' ? raw : parseFloat(String(raw));
         values.push(isNaN(num) ? 0 : num);
       } else {
@@ -166,6 +191,7 @@ export class FormulaCalculator {
 
   private getRangeValues(start: string, end: string): number[] {
     const values: number[] = [];
+    
     const s = start.replace(/\$/g, '').toUpperCase();
     const e = end.replace(/\$/g, '').toUpperCase();
     const parseAddr = (addr: string) => {
@@ -200,9 +226,10 @@ export class FormulaCalculator {
           cc = Math.floor((cc - 1) / 26);
         }
         const addr = `${colLetters}${r + 1}`;
-        const raw = this.cells[addr];
+        const raw = this.getCellValue(addr);
         const num = typeof raw === 'number' ? raw : parseFloat(String(raw));
         values.push(isNaN(num) ? 0 : num);
+        
       }
     }
 

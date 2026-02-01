@@ -4,14 +4,40 @@ import { pool } from '@/lib/db';
 
 export async function POST(request: NextRequest) {
   try {
-    const formData = await request.formData();
-    const file = formData.get('file') as File;
-    
-    if (!file) {
+    const saveParam = request.nextUrl.searchParams.get('save') === 'true';
+
+    // Support two modes:
+    // 1) Form upload (multipart/form-data) -> parse and if save=true persist to DB
+    // 2) JSON body with base64 (used to persist later) -> save to DB when save=true
+
+    let fileName = '';
+    let arrayBuffer: ArrayBuffer | null = null;
+
+    const contentType = request.headers.get('content-type') || '';
+
+    if (contentType.includes('multipart/form-data')) {
+      const formData = await request.formData();
+      const file = formData.get('file') as File;
+
+      if (!file) {
+        return NextResponse.json({ error: 'No file provided' }, { status: 400 });
+      }
+
+      fileName = file.name;
+      arrayBuffer = await file.arrayBuffer();
+    } else {
+      // JSON path
+      const body = await request.json().catch(() => null);
+      if (body && body.fileBase64 && body.fileName) {
+        fileName = body.fileName;
+        arrayBuffer = Buffer.from(body.fileBase64, 'base64').buffer as ArrayBuffer;
+      }
+    }
+
+    if (!arrayBuffer) {
       return NextResponse.json({ error: 'No file provided' }, { status: 400 });
     }
 
-    const arrayBuffer = await file.arrayBuffer();
     const workbook = XLSX.read(new Uint8Array(arrayBuffer), { cellFormula: true });
     
     // We only support single sheet
@@ -67,26 +93,30 @@ export async function POST(request: NextRequest) {
     const rowHeights = worksheet['!rows']?.map((row: any) => row?.hpt || 20) ||
                        Array.from({ length: range.e.r - range.s.r + 1 }).map(() => 20);
 
-    // Store template in database
-    const fileBuffer = Buffer.from(arrayBuffer);
+    // If save=true, persist the uploaded file to the database and return templateId.
     const sheetName = workbook.SheetNames[0];
-    
-    const templateResult = await pool.query(
-      `INSERT INTO excel_templates (name, original_file_path, sheet_name, file_data)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id`,
-      [file.name, file.name, sheetName, fileBuffer]
-    );
-    
-    const templateId = templateResult.rows[0].id;
 
-    // DO NOT auto-label cells. Users will manually label them by clicking on cells.
-    // This allows the Professional Form to show only manually labeled fields.
+    if (saveParam) {
+      const fileBuffer = Buffer.from(arrayBuffer);
+      const templateResult = await pool.query(
+        `INSERT INTO excel_templates (name, original_file_path, sheet_name, file_data)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id`,
+        [fileName, fileName, sheetName, fileBuffer]
+      );
+
+      const templateId = templateResult.rows[0].id;
+      return NextResponse.json({ success: true, templateId });
+    }
+
+    // Otherwise, return parsed data but do NOT persist; include a base64 representation
+    const fileBase64 = Buffer.from(arrayBuffer).toString('base64');
 
     return NextResponse.json({
       success: true,
-      templateId,
-      fileName: file.name,
+      templateId: null,
+      fileName,
+      fileBase64,
       sheetName,
       range,
       cellsData,

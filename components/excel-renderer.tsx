@@ -9,6 +9,8 @@ interface Cell {
   row_index: number;
   col_index: number;
   cell_value: string | number | null;
+  // some templates use `value` instead of `cell_value`
+  value?: string | number | null;
   formula: string | null;
   cell_type: string;
   format: string | null;
@@ -34,13 +36,13 @@ interface ExcelRendererProps {
   colWidths: any[];
   rowHeights: any[];
   range: { s: { r: number; c: number }; e: { r: number; c: number } };
-  onCellSelect: (address: string, row: number, col: number) => void;
+  onCellSelect?: (address: string, row: number, col: number) => void;
   selectedCell?: string;
   invoiceData?: Record<string, any>;
 }
 
-const CELL_WIDTH_UNIT = 8; // pixels per Excel column unit (reduced to match original scale)
-const CELL_HEIGHT = 20; // pixels per row
+const CELL_WIDTH_UNIT = 8;
+const CELL_HEIGHT = 20;
 
 export function ExcelRenderer({
   cells,
@@ -73,46 +75,146 @@ export function ExcelRenderer({
     return map;
   }, [cells]);
 
-  // Create a formula calculator for this sheet and apply invoiceData values
   const calculator = useMemo(() => {
     return new FormulaCalculator(cells || [], {});
   }, [cells]);
 
-  const DEBUG = typeof window !== 'undefined' && window.location.search.includes('debug=excel');
+  
   const lastAppliedRef = React.useRef<string>('');
   const [, setRenderTick] = React.useState(0);
+  const renderedValuesRef = React.useRef<Record<string, any>>({});
 
-  // When invoiceData or labels change, set cell values in the calculator
   React.useEffect(() => {
     if (!calculator) return;
     try {
-      const snapshot = JSON.stringify(invoiceData || {});
-      if (lastAppliedRef.current === snapshot) {
-        if (DEBUG) console.debug('[ExcelRenderer] invoiceData unchanged, skipping apply');
-        return;
-      }
+      const snapshot = JSON.stringify({ invoiceData, cellCount: cells?.length || 0 });
+      if (lastAppliedRef.current === snapshot) return;
       lastAppliedRef.current = snapshot;
 
-      // apply invoiceData values to their mapped cell addresses
+
+      // STEP 1: Initialize ALL cells from the database
+      // IMPORTANT: We initialize ALL cells (even if empty) so that cells without
+      // invoiceData mappings still have their database values
+      if (cells && Array.isArray(cells)) {
+        const initialized: any = {};
+        cells.forEach((cell) => {
+          // Skip formula cells - they'll be calculated later
+          if (cell.formula) return;
+          
+          const addr = cell.address;
+          const baseValue = cell.value !== undefined ? cell.value : cell.cell_value;
+          
+          // Convert and normalize the value
+          let processedValue: any;
+          
+          if (baseValue === null || baseValue === undefined) {
+            // Don't set anything - let it default to 0 in getCellValue
+            return;
+          } else if (typeof baseValue === 'string') {
+            const trimmed = baseValue.trim();
+            if (trimmed === '') {
+              // Don't set empty strings - let them default to 0
+              return;
+            } else if (!isNaN(Number(trimmed))) {
+              processedValue = Number(trimmed);
+            } else {
+              processedValue = baseValue; // Keep as string if it's text
+            }
+          } else {
+            processedValue = baseValue;
+          }
+          
+          calculator.setCellValue(addr, processedValue);
+          initialized[addr] = processedValue;
+        });
+        
+      }
+
+      // STEP 2: Apply invoiceData values to their mapped cells (this OVERRIDES base values)
       if (labels && Array.isArray(labels)) {
         const applied: any = {};
         labels.forEach((lbl: any) => {
           const addr = lbl.cell_reference;
           const field = lbl.field_name;
+          
           if (field && invoiceData && Object.prototype.hasOwnProperty.call(invoiceData, field)) {
             const v = invoiceData[field];
-            calculator.setCellValue(addr, v);
-            applied[addr] = v;
+            
+            // Convert to number if it looks like a number
+            let processedValue = v;
+            if (typeof v === 'string' && v.trim() !== '' && !isNaN(Number(v))) {
+              processedValue = Number(v);
+            }
+            
+            calculator.setCellValue(addr, processedValue);
+            applied[addr] = processedValue;
           }
         });
-        if (DEBUG) console.debug('[ExcelRenderer] applied invoiceData -> addr map', applied);
-        // force a re-render so render-time reads reflect calculator updates
+        
+        
+        // STEP 3: Calculate all formulas iteratively
+        try {
+          const fmap = calculator.getAllFormulas();
+          const snap: Record<string, any> = {};
+          
+          
+          
+          // Multiple iterations to handle formula dependencies
+          let maxIterations = 5;
+          let iteration = 0;
+          let hasChanges = true;
+          
+          while (hasChanges && iteration < maxIterations) {
+            hasChanges = false;
+            iteration++;
+            
+            
+            
+            fmap.forEach((formula, addr) => {
+              try {
+                const key = String(addr).replace(/\$/g, '').toUpperCase();
+                const prevValue = snap[key];
+                const newValue = calculator.getCellValue(addr);
+                
+                if (prevValue !== newValue) {
+                  hasChanges = true;
+                  snap[key] = newValue;
+                }
+              } catch (e) {
+                const key = String(addr).replace(/\$/g, '').toUpperCase();
+                if (!snap[key]) snap[key] = 0;
+              }
+            });
+          }
+          renderedValuesRef.current = { ...(renderedValuesRef.current || {}), ...snap };
+
+          // STEP 4: Write calculated values back to cell objects
+          try {
+            Object.entries(snap).forEach(([addr, val]) => {
+              try {
+                const cellObj = cellMap.get(addr);
+                if (cellObj) {
+                  cellObj.value = val;
+                  cellObj.cell_value = val;
+                }
+              } catch (err) {
+                // ignore
+              }
+            });
+          } catch (err) {
+            // ignore
+          }
+          } catch (e) {
+            // formula calculation failed - ignore in production
+          }
+        
         setRenderTick((t) => t + 1);
       }
+      
     } catch (err) {
-      if (DEBUG) console.error('[ExcelRenderer] apply error', err);
+      // ignore
     }
-  }, [calculator, invoiceData, labels]);
+  }, [calculator, invoiceData, labels, cells, cellMap, cellLabelMap]);
 
   const isMergedCell = (row: number, col: number): boolean => {
     for (const merge of mergedCells) {
@@ -171,21 +273,39 @@ export function ExcelRenderer({
   };
 
   const getCellValue = (address: string) => {
-    // Prefer calculator-evaluated value (handles formulas and applied invoiceData)
+    // Priority order:
+    // 1. Cached rendered formula values (most reliable for formulas)
+    // 2. Calculator-evaluated value (handles both formulas and data)
+    // 3. Invoice data mapping
+    // 4. Cell base value
+    
+    const key = String(address || '').replace(/\$/g, '').toUpperCase();
+    
+    // Check cached formula result first
+    try {
+      if (renderedValuesRef.current && Object.prototype.hasOwnProperty.call(renderedValuesRef.current, key)) {
+        const rv = renderedValuesRef.current[key];
+        if (rv !== undefined && rv !== null) return rv;
+      }
+    } catch {}
+
+    // Try calculator (handles formulas and set values)
     try {
       const val = calculator.getCellValue(address);
       if (val !== undefined && val !== null) return val;
     } catch (e) {
-      // fallthrough
+      // Calculator might throw if cell doesn't exist
     }
 
+    // Check invoice data mapping
     const label = cellLabelMap.get(address);
     if (label && invoiceData[label] !== undefined) {
       return invoiceData[label];
     }
+    
+    // Fall back to base cell value
     const cell = cellMap.get(address);
-    // Support both 'value' and 'cell_value' property names
-    return cell?.value || cell?.cell_value || '';
+    return cell?.value !== undefined ? cell.value : (cell?.cell_value || '');
   };
 
   const parseCellStyle = (styleJson: string) => {
@@ -231,7 +351,6 @@ export function ExcelRenderer({
     }
   };
 
-  // Helper function to convert column index to Excel column letter (0 -> A, 1 -> B, 26 -> AA, etc)
   const getColumnLetter = (colIdx: number): string => {
     let col = '';
     let col_temp = colIdx;
@@ -242,7 +361,6 @@ export function ExcelRenderer({
     return col;
   };
 
-  // Default range if not provided
   const safeRange = range || { s: { r: 0, c: 0 }, e: { r: 20, c: 10 } };
 
   return (
@@ -268,12 +386,10 @@ export function ExcelRenderer({
 
                     const mergeInfo = getMergeInfo(row, col);
 
-                    // Skip cells that are part of a merge but not the start
                     if (mergeInfo && !mergeInfo.isStart) {
                       return null;
                     }
 
-                    // Skip if this is a merged cell that we already rendered
                     if (isMergedCell(row, col) && !mergeInfo?.isStart) {
                       return null;
                     }
@@ -281,18 +397,19 @@ export function ExcelRenderer({
                     const cellStyle = parseCellStyle(cellMap.get(cellAddress)?.style || '{}');
                     const cellLabel = cellLabelMap.get(cellAddress);
                     const cellValue = getCellValue(cellAddress);
+                    let displayValue = cellValue;
+                    
                     const isSelected = selectedCell === cellAddress;
                     const hasLabel = cellLabelMap.has(cellAddress);
                     const cell = cellMap.get(cellAddress);
                     
-                    // Parse and apply cell styling
                     const excelStyle = cell?.style ? parseExcelStyle(cell.style) : {};
                     const cellCSS = cellStyleToCSS(excelStyle);
 
                     return (
                       <td
                         key={cellAddress}
-                        onClick={() => onCellSelect(cellAddress, row, col)}
+                        onClick={() => onCellSelect?.(cellAddress, row, col)}
                         style={{
                           width: getColumnWidth(col),
                           height: getRowHeight(row),
@@ -305,8 +422,9 @@ export function ExcelRenderer({
                         className="text-xs overflow-hidden text-ellipsis whitespace-nowrap"
                         rowSpan={mergeInfo?.rowSpan}
                         colSpan={mergeInfo?.colSpan}
+                        
                       >
-                        {cellValue}
+                        {displayValue}
                       </td>
                     );
                   }
