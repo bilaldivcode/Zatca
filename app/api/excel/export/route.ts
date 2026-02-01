@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import { pool } from '@/lib/db';
 import { FormulaCalculator } from '@/lib/formula-calculator';
 
@@ -70,18 +71,14 @@ export async function POST(request: NextRequest) {
       ? template.file_data
       : Buffer.from(template.file_data);
 
-    // Create new workbook from template
-    const workbook = XLSX.read(fileBuffer, { cellFormula: true });
+    // Use SheetJS to read the template (we'll write final XLSX with SheetJS to match workflow exporter)
+    const workbook = XLSX.read(fileBuffer, { cellFormula: true, cellStyles: true });
     const worksheet = workbook.Sheets[workbook.SheetNames[0]];
-
     if (!worksheet['!ref']) {
       return NextResponse.json({ error: 'Invalid worksheet' }, { status: 400 });
     }
-
-    // Extract cell data with formulas
     const range = XLSX.utils.decode_range(worksheet['!ref']);
     const cellsData: any[] = [];
-    
     for (let row = range.s.r; row <= range.e.r; row++) {
       for (let col = range.s.c; col <= range.e.c; col++) {
         const cellAddress = XLSX.utils.encode_cell({ r: row, c: col });
@@ -121,44 +118,50 @@ export async function POST(request: NextRequest) {
     // Use FormulaCalculator to recalculate all formula cells
     const calculator = new FormulaCalculator(cellsData, initialCellValues);
 
-    // Update cell values in worksheet with new data and recalculated formulas
+    // Apply incoming cell values to the SheetJS worksheet (skip image payloads)
     for (const [cellAddress, newValue] of cellValueMap.entries()) {
       const addr = String(cellAddress).replace(/\$/g, '').toUpperCase();
-      // Ensure cell exists
-      console.log('[export] writing cell', addr, 'value:', newValue, 'exists:', !!worksheet[addr]);
-      if (!worksheet[addr]) {
-        worksheet[addr] = { t: typeof newValue === 'number' ? 'n' : 's', v: newValue };
-      } else {
-        worksheet[addr].v = newValue;
-        // set type if obvious
-        if (typeof newValue === 'number') worksheet[addr].t = 'n';
-        else if (typeof newValue === 'string') worksheet[addr].t = 's';
+      try {
+        if (newValue && typeof newValue === 'object' && newValue.dataUrl) {
+          console.log('[export] skipping image cell value write for', addr);
+          continue;
+        }
+        if (!worksheet[addr]) worksheet[addr] = {} as any;
+        if (typeof newValue === 'number') {
+          worksheet[addr].t = 'n';
+          worksheet[addr].v = newValue;
+        } else {
+          worksheet[addr].t = 's';
+          worksheet[addr].v = newValue == null ? '' : String(newValue);
+        }
+        console.log('[export] writing cell', addr, 'value:', newValue);
+      } catch (e) {
+        console.error('Error writing cell to worksheet', addr, e);
       }
     }
 
-    // Update formula cells with calculated values
-    cellsData.forEach((cell) => {
-      if (cell.formula) {
-        const addr = String(cell.address).replace(/\$/g, '').toUpperCase();
+    // Apply calculated formula results while preserving formulas using SheetJS fields
+    for (const cd of cellsData) {
+      if (cd.formula) {
+        const addr = String(cd.address).replace(/\$/g, '').toUpperCase();
         const calculatedValue = calculator.getCellValue(addr);
-        if (!worksheet[addr]) {
-          worksheet[addr] = { t: typeof calculatedValue === 'number' ? 'n' : 's', v: calculatedValue };
-        } else {
-          worksheet[addr].v = calculatedValue;
-          if (typeof calculatedValue === 'number') worksheet[addr].t = 'n';
-          else if (typeof calculatedValue === 'string') worksheet[addr].t = 's';
+        try {
+          if (!worksheet[addr]) worksheet[addr] = {} as any;
+          worksheet[addr].f = cd.formula;
+          // set v to calculated value (avoid null)
+          worksheet[addr].v = calculatedValue == null ? undefined : calculatedValue;
+        } catch (e) {
+          console.error('Error writing formula to worksheet', addr, e);
         }
       }
-    });
+    }
 
-    // Create response with Excel file
-    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
-
-    return new NextResponse(buffer, {
+    // Write final workbook buffer with SheetJS to match workflow exporter (preserves original structure better)
+    const outBuf = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+    return new NextResponse(outBuf, {
       headers: {
         'Content-Disposition': `attachment; filename="${invoiceName || 'invoice'}_${Date.now()}.xlsx"`,
-        'Content-Type':
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       },
     });
   } catch (error) {

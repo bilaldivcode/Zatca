@@ -70,7 +70,7 @@ const renderFieldInput = (
           type="text"
           value={field.value || ''}
           onChange={(e) => onChange(e.target.value)}
-          placeholder={field.placeholder || 'Ø£Ø¯Ø®Ù„ Ø§Ù„Ù†Øµ'}
+          placeholder={field.placeholder || 'أدخل النص'}
           disabled={isDisabled}
           dir="rtl"
           className={baseInputClass}
@@ -125,63 +125,98 @@ const renderFieldInput = (
             disabled={isDisabled}
             className={`${baseInputClass} flex-1`}
           />
-          {field.value && (
-            <img
-              src={field.value}
-              alt="preview"
-              className="h-10 w-10 object-cover rounded-md border"
-            />
-          )}
         </div>
       );
     case 'image':
-    case 'file':
-      {
-        const valueObj = typeof field.value === 'string' ? { dataUrl: field.value } : (field.value || {});
-        return (
-          <div>
-            <input
-              type="file"
-              accept={field.dataType === 'image' ? 'image/*' : '*'}
-              onChange={(e: any) => {
-                const file = e.target.files && e.target.files[0];
-                if (!file) return onChange('');
+      return (
+        <div className="space-y-2">
+          <input
+            type="file"
+            accept="image/*"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) {
                 const reader = new FileReader();
-                reader.onload = () => {
-                  onChange({ dataUrl: reader.result, width: valueObj.width, height: valueObj.height });
+                reader.onloadend = () => {
+                  const img = new Image();
+                  img.onload = () => {
+                    onChange({
+                      dataUrl: reader.result,
+                      width: img.width,
+                      height: img.height
+                    });
+                  };
+                  img.src = reader.result as string;
                 };
                 reader.readAsDataURL(file);
-              }}
-              disabled={isDisabled}
-              className={'w-full'}
-            />
-            {valueObj.dataUrl && (
-              <div className="mt-2 flex items-start gap-3">
-                <img src={valueObj.dataUrl} alt="preview" className="h-20 w-20 object-cover rounded-md border" />
-                <div className="flex flex-col gap-2">
-                  <label className="text-xs text-gray-600">Width (px)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={valueObj.width || ''}
-                    onChange={(e) => onChange({ dataUrl: valueObj.dataUrl, width: e.target.value ? Number(e.target.value) : undefined, height: valueObj.height })}
-                    className="w-24 px-2 py-1 border rounded"
-                  />
-                  <label className="text-xs text-gray-600">Height (px)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={valueObj.height || ''}
-                    onChange={(e) => onChange({ dataUrl: valueObj.dataUrl, width: valueObj.width, height: e.target.value ? Number(e.target.value) : undefined })}
-                    className="w-24 px-2 py-1 border rounded"
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-        );
-      }
+              }
+            }}
+            disabled={isDisabled}
+            className={baseInputClass}
+          />
+          {field.value && (
+            <div className="mt-2">
+              <img
+                src={typeof field.value === 'object' ? field.value.dataUrl : field.value}
+                alt="preview"
+                className="max-w-full h-auto rounded-md border"
+                style={{ maxHeight: '200px' }}
+              />
+              {typeof field.value === 'object' && field.value.width && field.value.height && (
+                <p className="text-xs text-gray-500 mt-1">
+                  Size: {field.value.width} × {field.value.height}px
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    case 'email':
+      return (
+        <input
+          type="email"
+          value={field.value || ''}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={field.placeholder || 'Enter email'}
+          disabled={isDisabled}
+          className={baseInputClass}
+        />
+      );
+    case 'phone':
+      return (
+        <input
+          type="tel"
+          value={field.value || ''}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={field.placeholder || 'Enter phone number'}
+          disabled={isDisabled}
+          className={baseInputClass}
+        />
+      );
+    case 'url':
+      return (
+        <input
+          type="url"
+          value={field.value || ''}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={field.placeholder || 'Enter URL'}
+          disabled={isDisabled}
+          className={baseInputClass}
+        />
+      );
+    case 'textarea':
+      return (
+        <textarea
+          value={field.value || ''}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={field.placeholder || 'Enter text'}
+          disabled={isDisabled}
+          rows={4}
+          className={baseInputClass}
+        />
+      );
     case 'boolean':
+    case 'checkbox':
       return (
         <div className="flex items-center gap-2">
           <input
@@ -189,18 +224,10 @@ const renderFieldInput = (
             checked={!!field.value}
             onChange={(e) => onChange(e.target.checked)}
             disabled={isDisabled}
+            className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
           />
-          <span className="text-sm text-gray-700">{field.placeholder || ''}</span>
+          <span className="text-sm text-gray-700">{field.placeholder || 'Check to enable'}</span>
         </div>
-      );
-    case 'textarea':
-      return (
-        <Textarea
-          value={field.value || ''}
-          onChange={(e: any) => onChange(e.target.value)}
-          placeholder={field.placeholder || 'Enter text'}
-          disabled={isDisabled}
-        />
       );
     default:
       return (
@@ -308,19 +335,25 @@ export function ProfessionalFormEditor({
                               {field.isRequired && <span className="text-red-500 ml-1">*</span>}
                             </Label>
                             <div className="flex items-center gap-2">
-                              {(typeof onEditField === 'function' || typeof onRemoveField === 'function') && (
-                                <>
-                                  {typeof onEditField === 'function' && (
-                                    <Button size="sm" variant="outline" onClick={() => onEditField(field.name)}>
-                                      Edit
-                                    </Button>
-                                  )}
-                                  {typeof onRemoveField === 'function' && (
-                                    <Button size="sm" variant="destructive" onClick={() => onRemoveField(field.name)}>
-                                      Remove
-                                    </Button>
-                                  )}
-                                </>
+                              {field.cellReference && onEditField && (
+                                <Button 
+                                  size="sm" 
+                                  variant="outline" 
+                                  onClick={() => onEditField(field.name)}
+                                  type="button"
+                                >
+                                  Edit
+                                </Button>
+                              )}
+                              {field.cellReference && onRemoveField && (
+                                <Button 
+                                  size="sm" 
+                                  variant="destructive" 
+                                  onClick={() => onRemoveField(field.name)}
+                                  type="button"
+                                >
+                                  Remove
+                                </Button>
                               )}
                             </div>
                           </div>
@@ -358,19 +391,25 @@ export function ProfessionalFormEditor({
                           {field.isRequired && <span className="text-red-500 ml-1">*</span>}
                         </Label>
                         <div className="flex items-center gap-2">
-                          {(typeof onEditField === 'function' || typeof onRemoveField === 'function') && (
-                            <>
-                              {typeof onEditField === 'function' && (
-                                <Button size="sm" variant="outline" onClick={() => onEditField(field.name)}>
-                                  Edit
-                                </Button>
-                              )}
-                              {typeof onRemoveField === 'function' && (
-                                <Button size="sm" variant="destructive" onClick={() => onRemoveField(field.name)}>
-                                  Remove
-                                </Button>
-                              )}
-                            </>
+                          {field.cellReference && onEditField && (
+                            <Button 
+                              size="sm" 
+                              variant="outline" 
+                              onClick={() => onEditField(field.name)}
+                              type="button"
+                            >
+                              Edit
+                            </Button>
+                          )}
+                          {field.cellReference && onRemoveField && (
+                            <Button 
+                              size="sm" 
+                              variant="destructive" 
+                              onClick={() => onRemoveField(field.name)}
+                              type="button"
+                            >
+                              Remove
+                            </Button>
                           )}
                         </div>
                       </div>
@@ -396,6 +435,7 @@ export function ProfessionalFormEditor({
                 onClick={handleSave}
                 disabled={isLoading || isSaving}
                 className="gap-2 bg-blue-600 hover:bg-blue-700"
+                type="button"
               >
                 {isSaving ? 'Saving...' : 'Save Changes'}
               </Button>

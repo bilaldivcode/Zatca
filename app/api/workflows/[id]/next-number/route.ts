@@ -31,7 +31,9 @@ export async function POST(request: NextRequest, ctx: any) {
       const current = (row.current_invoice_number === null || row.current_invoice_number === undefined) ? null : Number(row.current_invoice_number);
       const starting = (row.starting_invoice_number === null || row.starting_invoice_number === undefined) ? 0 : Number(row.starting_invoice_number);
 
-      const base = Number.isInteger(current) ? current : starting;
+      const currentNum = (current === null || Number.isNaN(Number(current))) ? NaN : Number(current);
+      const startingNum = Number.isFinite(Number(starting)) ? Number(starting) : 0;
+      const base = Number.isFinite(currentNum) ? currentNum : startingNum;
 
       // support deterministic increment when requested
       let inc = Math.floor(Math.random() * (maxInc - minInc + 1)) + minInc; // default random between minInc..maxInc

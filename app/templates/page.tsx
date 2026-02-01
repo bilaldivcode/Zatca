@@ -19,8 +19,8 @@ export default function TemplatesPage() {
       const res = await fetch('/api/excel/templates');
       const json = await res.json();
       if (res.ok) setTemplates(json.templates || []);
-    } catch (err) {
-      console.error('Failed to load templates', err);
+    } catch (error) {
+      console.error('Failed to load templates', error);
     } finally {
       setLoading(false);
     }
@@ -51,9 +51,9 @@ export default function TemplatesPage() {
 
       if (!res.ok) throw new Error(json.error || 'Delete failed');
       setTemplates((t) => t.filter((x) => x.id !== id));
-    } catch (err) {
-      console.error('Failed to delete template', err);
-      alert(err?.message || 'Failed to delete template');
+    } catch (error) {
+      console.error('Failed to delete template', error);
+      alert(error instanceof Error ? error.message : String(error) || 'Failed to delete template');
     } finally {
       setDeletingId(null);
     }

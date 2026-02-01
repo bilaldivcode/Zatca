@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import { pool } from '@/lib/db';
-import { FormulaCalculator } from '@/lib/formula-calculator';
 import archiver from 'archiver';
+import { PassThrough } from 'stream';
 
 export async function POST(request: NextRequest) {
   try {
@@ -20,66 +20,86 @@ export async function POST(request: NextRequest) {
     const template = templateResult.rows[0];
 
     // Normalize file buffer
-    const fileBuffer = Buffer.isBuffer(template.file_data) ? template.file_data : Buffer.from(template.file_data);
+    const fileBuffer = Buffer.isBuffer(template.file_data) 
+      ? template.file_data 
+      : Buffer.from(template.file_data);
 
     // Create archive stream using archiver
     const archive = archiver('zip', { zlib: { level: 9 } });
-
-    const passthrough = new (require('stream').PassThrough)();
+    const passthrough = new PassThrough();
     archive.pipe(passthrough);
 
     // For each invoiceId, build a workbook buffer and append to zip
     for (const invoiceId of invoiceIds) {
-      // Fetch invoice instance and its cell values
-      const invRes = await pool.query('SELECT * FROM invoice_instances WHERE id = $1', [invoiceId]);
-      if (invRes.rows.length === 0) continue;
-      const invoice = invRes.rows[0];
-
-      const cellValsRes = await pool.query('SELECT cell_reference, cell_value FROM invoice_cell_values WHERE invoice_id = $1', [invoiceId]);
-      const cellValues: Record<string, any> = {};
-      cellValsRes.rows.forEach((r: any) => {
-        if (r.cell_reference) {
-          cellValues[String(r.cell_reference).replace(/\$/g, '').toUpperCase()] = r.cell_value;
+      try {
+        // Fetch invoice instance and its cell values
+        const invRes = await pool.query('SELECT * FROM invoice_instances WHERE id = $1', [invoiceId]);
+        if (invRes.rows.length === 0) {
+          console.warn('Invoice not found:', invoiceId);
+          continue;
         }
-      });
+        const invoice = invRes.rows[0];
 
-      // Read workbook fresh from template buffer
-      const workbook = XLSX.read(fileBuffer, { cellFormula: true });
-      const worksheet = workbook.Sheets[workbook.SheetNames[0]];
-      const range = XLSX.utils.decode_range(worksheet['!ref']);
+        const cellValsRes = await pool.query(
+          'SELECT cell_reference, cell_value FROM invoice_cell_values WHERE invoice_id = $1', 
+          [invoiceId]
+        );
+        
+        const cellValues: Record<string, any> = {};
+        cellValsRes.rows.forEach((r: any) => {
+          if (r.cell_reference) {
+            cellValues[String(r.cell_reference).replace(/\$/g, '').toUpperCase()] = r.cell_value;
+          }
+        });
 
-      const cellsData: any[] = [];
-      for (let row = range.s.r; row <= range.e.r; row++) {
-        for (let col = range.s.c; col <= range.e.c; col++) {
-          const addr = XLSX.utils.encode_cell({ r: row, c: col });
-          const cell = worksheet[addr];
-          cellsData.push({ address: addr, row, col, value: cell?.v || '', formula: cell?.f || null, type: cell?.t || 'z', format: cell?.z || null, style: cell?.s ? JSON.stringify(cell.s) : '{}' });
+        // Load a fresh copy of the workbook for this invoice using ExcelJS
+        const workbook = new ExcelJS.Workbook();
+        await workbook.xlsx.load(fileBuffer);
+        
+        const worksheet = workbook.worksheets[0];
+        if (!worksheet) {
+          console.warn('Template worksheet missing for invoice', invoiceId);
+          continue;
         }
+
+        // Apply cell values to the worksheet (preserves all formatting and images)
+        Object.entries(cellValues).forEach(([cellAddress, value]) => {
+          try {
+            // Skip image payloads - they're already embedded
+            if (value && typeof value === 'object' && (value as any).dataUrl) {
+              return;
+            }
+
+            const cell = worksheet.getCell(cellAddress);
+            
+            // Preserve existing cell formatting
+            const existingStyle = { ...cell.style };
+            
+            // Set the value
+            if (typeof value === 'number') {
+              cell.value = value;
+            } else if (value == null || value === '') {
+              cell.value = '';
+            } else {
+              cell.value = String(value);
+            }
+            
+            // Restore the formatting
+            cell.style = existingStyle;
+          } catch (e) {
+            console.error('Error setting cell value', cellAddress, e);
+          }
+        });
+
+        // Write workbook buffer
+        const wbBuffer = await workbook.xlsx.writeBuffer();
+        const filename = `${invoice.invoice_name || 'invoice'}_${invoiceId}.xlsx`;
+
+        archive.append(wbBuffer, { name: filename });
+      } catch (err) {
+        console.error('Error processing invoice', invoiceId, err);
+        // Continue with next invoice even if one fails
       }
-
-      // Initialize initialValues
-      const initialValues: Record<string, any> = {};
-      cellsData.forEach((c) => { initialValues[String(c.address).replace(/\$/g, '').toUpperCase()] = c.value; });
-
-      // Apply cellValues
-      Object.entries(cellValues).forEach(([k, v]) => { initialValues[k.replace(/\$/g, '').toUpperCase()] = v; });
-
-      // Recalculate formulas
-      const calculator = new FormulaCalculator(cellsData, initialValues);
-      cellsData.forEach((cell) => {
-        if (cell.formula) {
-          const addr = String(cell.address).replace(/\$/g, '').toUpperCase();
-          const calc = calculator.getCellValue(addr);
-          if (!worksheet[addr]) worksheet[addr] = { t: typeof calc === 'number' ? 'n' : 's', v: calc };
-          else worksheet[addr].v = calc;
-        }
-      });
-
-      // Write workbook buffer
-      const wbBuffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
-      const filename = `${invoice.invoice_name || 'invoice'}_${invoiceId}.xlsx`;
-
-      archive.append(wbBuffer, { name: filename });
     }
 
     await archive.finalize();
@@ -92,6 +112,8 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     console.error('Error exporting zip:', error);
-    return NextResponse.json({ error: `Failed to export zip: ${error instanceof Error ? error.message : 'Unknown error'}` }, { status: 500 });
+    return NextResponse.json({ 
+      error: `Failed to export zip: ${error instanceof Error ? error.message : 'Unknown error'}` 
+    }, { status: 500 });
   }
 }

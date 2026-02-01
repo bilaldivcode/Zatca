@@ -17,7 +17,7 @@ interface CellLabel {
 interface InvoiceEditFormProps {
   labels: CellLabel[];
   cellsData?: any[];
-  onSave: (data: Record<string, any>) => Promise<void>;
+  onSave: (data: Record<string, any>) => Promise<boolean>;
   onEditField?: (fieldName: string) => void;
   onRemoveField?: (fieldName: string) => void;
   initialValues?: Record<string, any>;
@@ -236,7 +236,14 @@ export function InvoiceEditForm({
                 {field.hasFormula ? (
                 // Read-only field for calculated values
                 <div className="px-3 py-2 border border-gray-300 rounded-md bg-gray-50 text-gray-700">
-                  {calculatedValues[field.name]?.toFixed?.(2) || calculatedValues[field.name] || '-'}
+                  {(() => {
+                    const v = calculatedValues[field.name];
+                    if (typeof v === 'object') {
+                      if (v?.dataUrl) return <img src={v.dataUrl} alt="calc" className="h-8 w-8 object-cover rounded" />;
+                      return String(v);
+                    }
+                    return v?.toFixed?.(2) ?? (v ?? '-');
+                  })()}
                 </div>
               ) : (
                   // Editable field for input values with type-specific rendering
@@ -247,7 +254,7 @@ export function InvoiceEditForm({
                         <div className="flex items-center gap-2">
                           <Input
                             id={field.name}
-                            value={formData[field.name] || ''}
+                            value={typeof formData[field.name] === 'object' ? (formData[field.name]?.dataUrl ?? '') : (formData[field.name] || '')}
                             onChange={(e) => handleChange(field.name, e.target.value)}
                             placeholder={`Enter ${field.label.toLowerCase()} (YYYY-MM-DD)`}
                             disabled={isSaving || isLoading || (workflowRules && (field.name === 'customer_name' || field.name === 'customer_vat'))}
@@ -281,7 +288,7 @@ export function InvoiceEditForm({
                           id={field.name}
                           type="number"
                           step={dt === 'decimal' ? '0.01' : '1'}
-                          value={formData[field.name] ?? ''}
+                          value={typeof formData[field.name] === 'object' ? '' : (formData[field.name] ?? '')}
                           onChange={(e) => handleChange(field.name, e.target.value === '' ? '' : Number(e.target.value))}
                           placeholder={`Enter ${field.label.toLowerCase()}`}
                           disabled={isSaving || isLoading}
@@ -295,7 +302,7 @@ export function InvoiceEditForm({
                           id={field.name}
                           type="number"
                           step="0.01"
-                          value={formData[field.name] ?? ''}
+                          value={typeof formData[field.name] === 'object' ? '' : (formData[field.name] ?? '')}
                           onChange={(e) => handleChange(field.name, e.target.value === '' ? '' : Number(e.target.value))}
                           placeholder={`Enter ${field.label.toLowerCase()}`}
                           disabled={isSaving || isLoading}

@@ -40,6 +40,7 @@ export async function POST(request: NextRequest) {
     } else {
       return NextResponse.json({ error: 'Missing templateId or fileBase64' }, { status: 400 });
     }
+    
     const workbook = XLSX.read(fileBuffer, { cellFormula: true, cellStyles: true });
     const worksheet = workbook.Sheets[workbook.SheetNames[0]];
 
@@ -129,7 +130,7 @@ export async function POST(request: NextRequest) {
 
       if (imageFields.length > 0) {
         const workbook2 = new ExcelJS.Workbook();
-        await workbook2.xlsx.load(fileBuffer as Buffer);
+        await workbook2.xlsx.load(fileBuffer as unknown as any);
         const sheet = workbook2.worksheets[0];
 
         for (const imgField of imageFields) {
@@ -141,17 +142,18 @@ export async function POST(request: NextRequest) {
           }
           const mime = m[1];
           const base64 = m[2];
-          const ext = mime.split('/')[1] === 'jpeg' ? 'jpg' : (mime.split('/')[1] || 'png');
+          const rawExt = (mime.split('/')[1] || 'png').toLowerCase();
+          const extNorm = rawExt === 'jpg' ? 'jpeg' : rawExt === 'jpeg' ? 'jpeg' : rawExt === 'gif' ? 'gif' : 'png';
           const imgBuffer = Buffer.from(base64, 'base64');
 
-          const imageId = workbook2.addImage({ buffer: imgBuffer, extension: ext });
+          const imageId = workbook2.addImage({ buffer: imgBuffer as unknown as any, extension: extNorm as 'jpeg' | 'png' | 'gif' });
 
           // determine cell coordinates (0-based)
           const decoded = XLSX.utils.decode_cell(cellRef);
           const col = decoded.c;
           const row = decoded.r;
 
-          // compute desired pixel width/height
+          // Get actual image dimensions from payload
           let desiredWidth: number | undefined = payload.width && Number(payload.width) ? Number(payload.width) : undefined;
           let desiredHeight: number | undefined = payload.height && Number(payload.height) ? Number(payload.height) : undefined;
 
@@ -173,35 +175,73 @@ export async function POST(request: NextRequest) {
               return row >= mrg.s.r && row <= mrg.e.r && col >= mrg.s.c && col <= mrg.e.c;
             });
 
-            if (!desiredWidth || !desiredHeight) {
-              // compute width/height based on cell or merged area using ExcelJS column/row sizes
-              if (merge) {
-                // sum widths of columns in merged range
-                let totalW = 0;
-                for (let c = merge.s.c; c <= merge.e.c; c++) {
-                  const colObj = sheet.getColumn(c + 1);
-                  totalW += colWidthToPx(colObj.width);
-                }
-                let totalH = 0;
-                for (let r = merge.s.r; r <= merge.e.r; r++) {
-                  const rowObj = sheet.getRow(r + 1);
-                  totalH += rowHeightToPx(rowObj.height);
-                }
-                if (!desiredWidth) desiredWidth = totalW || 100;
-                if (!desiredHeight) desiredHeight = totalH || 100;
-              } else {
-                const colObj = sheet.getColumn(col + 1);
-                const rowObj = sheet.getRow(row + 1);
-                const wpx = colWidthToPx(colObj.width);
-                const hpx = rowHeightToPx(rowObj.height);
-                if (!desiredWidth) desiredWidth = wpx || 100;
-                if (!desiredHeight) desiredHeight = hpx || 100;
+            // Calculate available cell space
+            let availableWidth = 100;
+            let availableHeight = 100;
+            
+            if (merge) {
+              // sum widths of columns in merged range
+              let totalW = 0;
+              for (let c = merge.s.c; c <= merge.e.c; c++) {
+                const colObj = sheet.getColumn(c + 1);
+                totalW += colWidthToPx(colObj.width);
               }
+              let totalH = 0;
+              for (let r = merge.s.r; r <= merge.e.r; r++) {
+                const rowObj = sheet.getRow(r + 1);
+                totalH += rowHeightToPx(rowObj.height);
+              }
+              availableWidth = totalW || 100;
+              availableHeight = totalH || 100;
+            } else {
+              const colObj = sheet.getColumn(col + 1);
+              const rowObj = sheet.getRow(row + 1);
+              availableWidth = colWidthToPx(colObj.width) || 100;
+              availableHeight = rowHeightToPx(rowObj.height) || 100;
             }
 
-            // Always add image as floating graphic anchored at top-left with given ext (do not use tl/br merging)
-            sheet.addImage(imageId, { tl: { col: col, row: row }, ext: { width: desiredWidth || 100, height: desiredHeight || 100 } });
-            console.log(`Embedded image at ${cellRef} w=${desiredWidth} h=${desiredHeight}`);
+            // If we have actual image dimensions from payload, use them but scale to fit better
+            if (desiredWidth && desiredHeight) {
+              // Calculate aspect ratio
+              const imageAspectRatio = desiredWidth / desiredHeight;
+              const cellAspectRatio = availableWidth / availableHeight;
+
+              // Scale image to fit within cell while maintaining aspect ratio
+              // Allow image to be larger than cell (2-3x) for better visibility
+              const maxWidth = availableWidth * 3;
+              const maxHeight = availableHeight * 4;
+
+              if (desiredWidth > maxWidth || desiredHeight > maxHeight) {
+                if (imageAspectRatio > cellAspectRatio) {
+                  // Image is wider - fit to max width
+                  desiredWidth = maxWidth;
+                  desiredHeight = desiredWidth / imageAspectRatio;
+                } else {
+                  // Image is taller - fit to max height
+                  desiredHeight = maxHeight;
+                  desiredWidth = desiredHeight * imageAspectRatio;
+                }
+              }
+              // Ensure minimum size for visibility
+              if (desiredWidth < 80) {
+                desiredWidth = 80;
+                desiredHeight = desiredWidth / imageAspectRatio;
+              }
+              if (desiredHeight < 80) {
+                desiredHeight = 80;
+                desiredWidth = desiredHeight * imageAspectRatio;
+              }
+            } else {
+              // Fallback to cell dimensions if no image dimensions provided
+              desiredWidth = Math.max(availableWidth, 100);
+              desiredHeight = Math.max(availableHeight, 100);
+            }
+
+            // Always add image as floating graphic anchored at top-left with given ext
+            sheet.addImage(imageId, { 
+              tl: { col: col, row: row }, 
+              ext: { width: Math.round(desiredWidth), height: Math.round(desiredHeight) } 
+            });
           } catch (e) {
             console.error('Failed to add image to sheet for', cellRef, e);
           }
